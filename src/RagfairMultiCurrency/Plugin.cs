@@ -13,7 +13,7 @@ namespace RagfairMultiCurrency
     {
         public const string PluginGuid = "com.dawncloud.ragfairmulticurrency";
         public const string PluginName = "Ragfair Multi Currency Prices";
-        public const string PluginVersion = "0.5.0";
+        public const string PluginVersion = "0.6.0";
 
         internal static MultiCurrencyPlugin Instance;
         internal static ManualLogSource Log;
@@ -34,6 +34,7 @@ namespace RagfairMultiCurrency
         internal static ConfigEntry<bool> DumpLayout;
         internal static ConfigEntry<bool> LogPrices;
         internal static ConfigEntry<bool> InstantAutoSelectSimilar;
+        internal static ConfigEntry<bool> MultiKindAutoSelect;
 
         private Harmony _harmony;
 
@@ -102,6 +103,9 @@ namespace RagfairMultiCurrency
             InstantAutoSelectSimilar = Config.Bind("General", "InstantAutoSelectSimilar", true,
                 "Make the 'auto select similar items' checkbox act immediately. Vanilla only stores the flag and applies it the next time the offer window is opened. When unticked, the selection shrinks back to the last clicked item.");
 
+            MultiKindAutoSelect = Config.Bind("General", "MultiKindAutoSelect", true,
+                "Let the add-offer window tick several DIFFERENT kinds at once (clicking another kind adds instead of replacing). Ticking 'auto select similar items' then expands every ticked kind using the vanilla filters and the shared cell budget; unticking returns to the items picked by hand. Turn this off to keep the v0.5.0 single-anchor behaviour.");
+
 
             _harmony = new Harmony(PluginGuid);
 
@@ -131,8 +135,11 @@ namespace RagfairMultiCurrency
         }
 
         /// <summary>
-        /// Two extra patches that make the "auto select similar items" checkbox act immediately
-        /// instead of waiting for the offer window to be reopened.
+        /// The "auto select similar items" patches. Since v0.6.0 SelectItem also gets a prefix
+        /// that runs the multi-kind variant: ticking several different kinds accumulates, then
+        /// the toggle expands every ticked kind into its similar items. With
+        /// General.MultiKindAutoSelect off the prefix falls through to vanilla and the postfix
+        /// keeps the v0.5.0 single-anchor behaviour.
         /// </summary>
         private void PatchAutoSelectSimilar()
         {
@@ -143,20 +150,24 @@ namespace RagfairMultiCurrency
                 "TogglePostfix",
                 BindingFlags.Static | BindingFlags.NonPublic);
 
+            MethodInfo selectPrefix = typeof(Patches.AutoSelectSimilarPatch).GetMethod(
+                "SelectItemPrefix",
+                BindingFlags.Static | BindingFlags.NonPublic);
+
             MethodInfo selectPostfix = typeof(Patches.AutoSelectSimilarPatch).GetMethod(
                 "SelectItemPostfix",
                 BindingFlags.Static | BindingFlags.NonPublic);
 
-            if (toggle == null || selectItem == null || togglePostfix == null || selectPostfix == null)
+            if (toggle == null || selectItem == null || togglePostfix == null || selectPrefix == null || selectPostfix == null)
             {
                 Logger.LogError("[RMC] auto select similar targets not found. That feature is disabled.");
                 return;
             }
 
             _harmony.Patch(toggle, null, new HarmonyMethod(togglePostfix));
-            _harmony.Patch(selectItem, null, new HarmonyMethod(selectPostfix));
+            _harmony.Patch(selectItem, new HarmonyMethod(selectPrefix), new HarmonyMethod(selectPostfix));
 
-            Logger.LogInfo("[RMC] Patched AddOfferWindow.AutoSelectSimilarChanged and RagfairNewOfferContext.SelectItem");
+            Logger.LogInfo("[RMC] Patched AddOfferWindow.AutoSelectSimilarChanged and RagfairNewOfferContext.SelectItem (prefix + postfix)");
         }
 
         private void OnDestroy()

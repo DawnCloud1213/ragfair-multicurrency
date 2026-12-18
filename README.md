@@ -5,7 +5,7 @@
 - 游戏：SPT 4.1.6
 - 环境：BepInEx 5.4.23.5 + Harmony 2.9.0，net472
 - 类型：**纯客户端 UI 模组**，不碰交易事务，Fika 联机无同步影响
-- 状态：v0.5.0 待实机验收
+- 状态：v0.6.0 待实机验收
 
 ## 效果
 
@@ -66,6 +66,7 @@ powershell -ExecutionPolicy Bypass -File tools\PublishRelease.ps1 -Version 0.4.6
 | `General.Enabled` | true | 总开关 |
 | `General.Scope` | AddOfferWindowOnly | 只在新增报价窗口生效 / All 全部市场价面板 |
 | `General.InstantAutoSelectSimilar` | true | 「自动选择同类物品」勾选后立即生效（原版要重开窗口）；取消勾选时收缩到最后点击的那件 |
+| `General.MultiKindAutoSelect` | true | 可同时勾选多个不同种类；点「自动选择同类物品」后每个已勾种类都各自展开成同类；关掉恢复 v0.5.0 的单锚点行为 |
 | `Rates.RoublesPerUsd` | 110 | 1 美元 = 多少卢布 |
 | `Rates.RoublesPerEur` | 130 | 1 欧元 = 多少卢布 |
 | `Display.ShowUsd` | true | 显示美元行 |
@@ -149,6 +150,33 @@ v0.5.0 的补丁：
 勾选那一刻锚点已经在选中集合里，直接调用会变成"全部取消选择"，
 所以必须先 `ClearSelectedList()` 再 `SelectItem`。
 
+### 多种类多选 + 批量同类展开（v0.6.0）
+
+v0.5.0 只记一个 `_lastAnchor`，而且原版 `SelectItem` 的非自动分支里
+`if (SelectedItem != null && !SelectedItem.Compare(item)) ClearSelectedList();`
+会让不同种类互相顶掉——「勾选多个种类」本来就叠不起来。
+
+v0.6.0 改为按种类保存「种子」：
+
+1. 自动开关关闭时：点另一种类不再清空前面勾的，选择累加（点已选中的仍是取消该件）。
+2. 点「自动选择同类物品」：把当前选中物品按 `Item.Compare` 分成各类，
+   对每一类沿用原版筛选（同容器、`Item.Compare`、`RagFair.CanBeSelectedAtRagfair`）
+   展开同类；排序同样是「已选中 → 锚点 → 其它」；
+   容量仍按 `MaxAvailableCellsSize`（本机配置 300 格）由所有种类共用总格数来卡。
+3. 开着时再点新种类：把这一类同类并入已有选择，不再清空前几类。
+4. 取消勾选：只留手点的那几件（每个种类都在），不再只留最后点击的一件。
+5. 重开窗口（`_offerContext` 换成新实例）自动清空所有状态。
+
+| 补丁 | 作用 |
+|---|---|
+| `RagfairNewOfferContext.SelectItem` Prefix | v0.6.0 多选逻辑；`CanBeSelectedAtRagfair` 拒收时返回 true 让原版出原提示 |
+| `RagfairNewOfferContext.SelectItem` Postfix | 仅旧的单锚点路径使用（`MultiKindAutoSelect` 关掉时） |
+| `AddOfferWindow.AutoSelectSimilarChanged` Postfix | 开 → 按种子清单展开全部类；关 → 恢复手点种子 |
+
+配置 `General.MultiKindAutoSelect` 默认 true，关掉回落 v0.5.0 行为。
+**原版仍限制**：`AddOfferWindow.AddOffer` 开头用 `IsAllSelectedItemSame`
+（所有选中项都要 `Compare` 同一类）拦下「不同物品」提交；本版不改这条校验。
+
 ### 布局挂载点（实机 dump 得到）
 
 ```
@@ -199,6 +227,8 @@ AddOfferWindow        rect=1920x1080  全屏拉伸容器（不能用来定位）
 - `cleared other currencies, filled USD with 342` — 点击填价结果
 - `auto select applied; item="..." selected=N` — 勾选后立即选中了 N 件
 - `auto select released; kept="..." removed=N` — 取消勾选后保留锚点、移除 N 件
+- `auto select applied (multi-kind); kinds=N seeds=N before=N selected=N` — 多种类展开结果
+- `auto select released (multi-kind); seeds=N kinds=N removed=N selected=N` — 取消勾选后恢复手点种子
 
 ## 版本历史
 
@@ -214,6 +244,7 @@ AddOfferWindow        rect=1920x1080  全屏拉伸容器（不能用来定位）
 | v0.4.3 ~ v0.4.4 | 隐藏「要求」「(每一件物品)」标题 |
 | v0.4.5 | 改为按 localizationKey 精确隐藏，杜绝误伤；点击填价时清空其它货币 |
 | v0.5.0 | 「自动选择同类物品」勾选即生效，无需重开窗口；取消勾选收缩到最后点击的物品 |
+| v0.6.0 | 可同时勾选多个不同种类；点「自动选择同类物品」后逐个种类展开同类，取消勾选恢复手点种子 |
 
 ## 已知限制
 
