@@ -5,7 +5,7 @@
 - 游戏：SPT 4.1.6
 - 环境：BepInEx 5.4.23.5 + Harmony 2.9.0，net472
 - 类型：**纯客户端 UI 模组**，不碰交易事务，Fika 联机无同步影响
-- 状态：v0.6.0 待实机验收
+- 状态：v0.7.0（悬停高亮、分组侧栏已实机验证；拆单提交为干跑验证，首次真实提交由主人自己确认）
 
 ## 效果
 
@@ -25,7 +25,9 @@
 - 报价输入框缩到行宽右侧 40%
 - 三列参考价占左侧 60%，带「最低 / 平均 / 最高 / 报价」表头
 - **点击任意价格**：先清空另外两种货币的报价，再把该数值填入对应货币的输入框
-- 拖动窗口时整块跟着走
+- **悬停任意价格数字**：套用原版「提交报价单」按钮的自带高亮（同一套 `DefaultUIButtonAnimation`：白底淡入、文字转黑），移出自动恢复
+- **选了 2 种以上不同种类**：窗口右侧出现「待上架 · 分组报价」侧栏 —— 每类一行，自己选 ₽ / $ / € 并填每件单价；点「提交报价单」按类拆成多张独立报价单（一张单仍只含一种物品、一种货币）
+- 拖动窗口时整块跟着走（分组侧栏也挂在同一窗口内一起走）
 
 ## 安装
 
@@ -76,10 +78,13 @@ powershell -ExecutionPolicy Bypass -File tools\PublishRelease.ps1 -Version 0.4.6
 | `Display.UsdColor` | #4CD964 | 美元颜色 |
 | `Display.EurColor` | #5B8DEF | 欧元颜色 |
 | `Display.HideVanillaPrices` | true | 隐藏原版参考价与「要求」标题 |
+| `Display.PriceHoverHighlight` | true | 悬停可点价格数字时复用原版按钮高亮；关掉回到普通价格文字 |
+| `General.GroupedQuotes` | true | 选 2 类以上时显示「待上架 · 分组报价」侧栏并允许分组拆单；关掉回落原版混类拦截 |
 | `Layout.FontSize` | 14 | 参考价字号（14 = 与原版一致） |
 | `Layout.LineSpacing` | 1.0 | 行距倍率 |
 | `Debug.DumpLayout` | false | 重新 dump 面板层级（改布局时才开） |
 | `Debug.LogPrices` | true | 每次取价写日志 |
+| `Debug.DryRunGroupedSubmit` | false | 只测试用：true 时分组提交只写「DRY-RUN」日志、**不发任何报价单**；正常玩请保持 false |
 
 `Layout.*` 支持游戏内 F12 实时调整，改完切一下物品重新取价即生效，不用重启。
 
@@ -110,7 +115,36 @@ RequirementView.SetValue(string s)
 所以模组只需要「按货币找到 `RequirementView`（`_currency` 字段）→ 调 `SetValue`」；
 清空其它货币同样是 `SetValue("")` → `AtInput` 判空 → `ResetRequirementInformation()`。
 
-### 「自动选择同类物品」为什么勾了不生效（v0.5.0 修）
+### 价格数字悬停高亮（v0.7.0）
+
+- 复用的是原版提交按钮身上的 `DefaultUIButtonAnimation`：`PlaceOfferButton` 的 Background Image 克隆一份，连同 `_normalImageColor` / `_highlightedImageColor` / 淡入淡出参数、`_normalLabelColor` / `_highlightedLabelColor`（黑字）等一起配到每个 `RMC_Price_*` 格；再挂原版 `TweenAnimatedButton`，Enter / Exit 由它调 `TransitionToState(Normal/Highlighted)`。
+- 价格数字的颜色改成直接写 `TextMeshProUGUI.color`（不再用 `<color=#...>` 富文本）——TMP 富文本的颜色会压过 Label.color，悬停动画要设的黑字就会被白底吃掉。悬停中若刚好重新取价，只更新「移出后要恢复的 normal 颜色」，不覆盖动画当前黑字。
+- 开关：`Display.PriceHoverHighlight`（默认 true，F12 可改；关掉时卸下高亮组件并恢复普通文字色）。
+- 验证：实机上光标停在 HL 上，整格变原生白底、黑色「18,741 ₽」清晰可见；移开恢复，点击填价逻辑不变。
+
+### 按种类分组的「待上架」侧栏 + 一键拆单（v0.7.0）
+
+选中 2 种以上不同种类（`Item.Compare` 判定）后，`AddOfferWindow` 右侧出现 `RMC_PendingGroupsPanel`：
+
+```
+待上架 · 分组报价
+KAC RIS        ×2   [₽][$][€]   [ 12345 ]   ← 每行：种类 ×数量、货币三选一、每件单价
+SCAR 准星      ×2   [₽][$][€]   [  2123 ]
+```
+
+- 分组：按 `Item.Compare` 把所有 `SelectedItems` 分堆（同型号同组装才算同一类），数量 = 该组所有物品 `StackObjectsCount` 之和；
+- 每行独立保存 `Currency`（₽ 默认；点三个币种文字之一切换）和 `Price`（TMP 输入框，1~100,000,000，0/空 = 未填）；三类互不影响；
+- 所有组都填了价，「提交报价单」才可点（`DefaultUIButton.Interactable` 由侧栏统一接管）；
+- 点击后由 `AddOfferWindow.AddOffer` 的 Harmony Prefix 接管：
+  沿用原版 `CheckRestrictions`，每组构造一个 `BarterTemplate{_tpl=所选货币模板, count=单价, onlyFunctional=false}`，
+  再调用**原版** `RagFair.AddOffer(false, 该组物品 Id 数组, 该组 requirement[], callback)`。回调沿用原版
+  `ItemAddress.RaiseRemoveEvent(item, CommandStatus, controller)` 的 0/2/1 序列后收尾关窗。
+- **原版一张单 = 一种物品 + 一种货币 + 一个单价**；所以你说的 A($) ×2、B(€) ×2、C(₽) ×3 是点一次「提交报价单」拆成 3 张独立报价单，手续费/到期时间按 3 张分别算，不是一张混币单。
+- 混类批量模式固定 `sellInOnePiece=false`（每件单价），原版「作为整体交易」开关只在单一类别/原版路径生效；批量提交也不弹原版低价/高价二次确认，填多少就按多少提，请自己核对。干跑/真提交共用完全相同的校验与 payload 构造，唯一区别是 `Debug.DryRunGroupedSubmit` 为 true 时只写日志、直接 return，不调用 `RagFair.AddOffer`。
+- 干跑验证记录：自动选 4 类后分别设 RUB/USD/EUR 三种币与 1123/2123/3123/4123，日志打印 4 条 `DRY-RUN grouped offer`，`RagfairAddOffer` 文本出现 0 次、异常 0；侧栏显示 4 行、摘要「4 类 / 4 件 · 提交后拆成 4 张独立报价单」。
+- 回退：`General.GroupedQuotes=false` 即不显示侧栏、不接管提交，回到原版混类会被 `IsAllSelectedItemSame` 拒绝的情况；`Debug.DryRunGroupedSubmit=true` 只用于测试。
+
+### ### 「自动选择同类物品」为什么勾了不生效（v0.5.0 修）
 
 原版的勾选回调是空壳：
 
@@ -245,6 +279,7 @@ AddOfferWindow        rect=1920x1080  全屏拉伸容器（不能用来定位）
 | v0.4.5 | 改为按 localizationKey 精确隐藏，杜绝误伤；点击填价时清空其它货币 |
 | v0.5.0 | 「自动选择同类物品」勾选即生效，无需重开窗口；取消勾选收缩到最后点击的物品 |
 | v0.6.0 | 可同时勾选多个不同种类；点「自动选择同类物品」后逐个种类展开同类，取消勾选恢复手点种子 |
+| v0.7.0 | 价格数字套用原版按钮悬停高亮；多类选中显示「待上架」分组侧栏，逐类选货币/单价，一次点击按类拆成独立报价单（干跑验证） |
 
 ## 已知限制
 

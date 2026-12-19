@@ -13,7 +13,7 @@ namespace RagfairMultiCurrency
     {
         public const string PluginGuid = "com.dawncloud.ragfairmulticurrency";
         public const string PluginName = "Ragfair Multi Currency Prices";
-        public const string PluginVersion = "0.6.0";
+        public const string PluginVersion = "0.7.0";
 
         internal static MultiCurrencyPlugin Instance;
         internal static ManualLogSource Log;
@@ -28,6 +28,7 @@ namespace RagfairMultiCurrency
         internal static ConfigEntry<bool> Colorize;
         internal static ConfigEntry<string> UsdColor;
         internal static ConfigEntry<string> EurColor;
+        internal static ConfigEntry<bool> PriceHoverHighlight;
         internal static ConfigEntry<bool> HideVanillaPrices;
         internal static ConfigEntry<float> FontSize;
         internal static ConfigEntry<float> LineSpacing;
@@ -35,6 +36,8 @@ namespace RagfairMultiCurrency
         internal static ConfigEntry<bool> LogPrices;
         internal static ConfigEntry<bool> InstantAutoSelectSimilar;
         internal static ConfigEntry<bool> MultiKindAutoSelect;
+        internal static ConfigEntry<bool> GroupedQuotes;
+        internal static ConfigEntry<bool> DryRunGroupedSubmit;
 
         private Harmony _harmony;
 
@@ -84,6 +87,9 @@ namespace RagfairMultiCurrency
             HideVanillaPrices = Config.Bind("Display", "HideVanillaPrices", true,
                 "Hide the vanilla rouble price rows in the item preview. Reference prices move into the requirement area instead.");
 
+            PriceHoverHighlight = Config.Bind("Display", "PriceHoverHighlight", true,
+                "Reuse the game's built-in button highlight (the same DefaultUIButtonAnimation as the Place Offer button) when hovering a clickable lowest/average/maximum price number.");
+
             FontSize = Config.Bind("Layout", "FontSize", 14f,
                 new ConfigDescription(
                     "Font size of the extra price block. 14 matches the vanilla price rows; raise it if too small for your screen.",
@@ -105,6 +111,12 @@ namespace RagfairMultiCurrency
 
             MultiKindAutoSelect = Config.Bind("General", "MultiKindAutoSelect", true,
                 "Let the add-offer window tick several DIFFERENT kinds at once (clicking another kind adds instead of replacing). Ticking 'auto select similar items' then expands every ticked kind using the vanilla filters and the shared cell budget; unticking returns to the items picked by hand. Turn this off to keep the v0.5.0 single-anchor behaviour.");
+
+            GroupedQuotes = Config.Bind("General", "GroupedQuotes", true,
+                "When two or more DIFFERENT kinds are selected, show the pending-groups sidebar. Every kind gets its own currency and unit price; submitting sends one independent vanilla offer per kind.");
+
+            DryRunGroupedSubmit = Config.Bind("Debug", "DryRunGroupedSubmit", false,
+                "SAFETY TEST ONLY. When true, a grouped submit only logs the planned offers and sends nothing. Leave false for normal play.");
 
 
             _harmony = new Harmony(PluginGuid);
@@ -132,6 +144,29 @@ namespace RagfairMultiCurrency
             }
 
             PatchAutoSelectSimilar();
+            PatchGroupedQuotes();
+        }
+
+        private void PatchGroupedQuotes()
+        {
+            MethodInfo show = AccessTools.Method(typeof(AddOfferWindow), "Show");
+            MethodInfo update = AccessTools.Method(typeof(AddOfferWindow), "Update");
+            MethodInfo close = AccessTools.Method(typeof(AddOfferWindow), "Close");
+            MethodInfo addOffer = AccessTools.Method(typeof(AddOfferWindow), "AddOffer");
+            MethodInfo showPostfix = typeof(Patches.GroupedQuotesPatch).GetMethod("ShowPostfix", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo updatePostfix = typeof(Patches.GroupedQuotesPatch).GetMethod("UpdatePostfix", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo closePrefix = typeof(Patches.GroupedQuotesPatch).GetMethod("ClosePrefix", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo addPrefix = typeof(Patches.GroupedQuotesPatch).GetMethod("AddOfferPrefix", BindingFlags.Static | BindingFlags.NonPublic);
+            if (show == null || update == null || close == null || addOffer == null || showPostfix == null || updatePostfix == null || closePrefix == null || addPrefix == null)
+            {
+                Logger.LogError("[RMC] GroupedQuotesPatch hooks not found. Grouped quotes feature skipped.");
+                return;
+            }
+            _harmony.Patch(show, null, new HarmonyMethod(showPostfix));
+            _harmony.Patch(update, null, new HarmonyMethod(updatePostfix));
+            _harmony.Patch(close, new HarmonyMethod(closePrefix));
+            _harmony.Patch(addOffer, new HarmonyMethod(addPrefix));
+            Logger.LogInfo("[RMC] Grouped quotes patch installed");
         }
 
         /// <summary>

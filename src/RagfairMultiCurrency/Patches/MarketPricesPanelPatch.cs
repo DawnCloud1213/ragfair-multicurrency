@@ -225,15 +225,22 @@ namespace RagfairMultiCurrency.Patches
                 return;
             }
 
-            string text = MultiCurrencyPlugin.Colorize.Value && !string.IsNullOrEmpty(color)
-                ? "<color=" + color + ">" + rawText + "</color>"
-                : rawText;
+            // Set the colour on TextMeshProUGUI.color directly (not through a <color> rich-text tag).
+            // Rich-text vertex colours override the Label colour used by the native hover animation,
+            // which would leave the text invisible on the highlighted Background.
+            Color normalColor = MultiCurrencyPlugin.Colorize.Value && !string.IsNullOrEmpty(color)
+                ? (Color)ParseColor(color, new Color32(230, 230, 230, 255))
+                : PriceHoverEffect.DefaultTextColor;
+            PriceHoverEffect.SetNormalColor(cell, normalColor);
 
             int captured = dataIndex;
             cell.SetText(
-                text,
+                rawText,
                 new Action<PointerEventData>(delegate(PointerEventData data) { OnCellClicked(captured); }),
                 new Action<string>(delegate(string link) { }));
+
+            PriceHoverEffect.Ensure(cell, _boundWindow);
+            if (!MultiCurrencyPlugin.PriceHoverHighlight.Value) cell._textMessage.color = normalColor;
         }
 
         private static Color32 ParseColor(string hex, Color32 fallback)
