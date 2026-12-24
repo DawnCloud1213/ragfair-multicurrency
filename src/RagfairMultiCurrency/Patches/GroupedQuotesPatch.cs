@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
-using System.Text;
 using EFT;
 using EFT.InventoryLogic;
 using EFT.UI;
+using EFT.UI.DragAndDrop;
 using EFT.UI.Ragfair;
 using TMPro;
 using UnityEngine;
@@ -15,29 +15,26 @@ using UnityEngine.UI;
 namespace RagfairMultiCurrency.Patches
 {
     /// <summary>
-    /// When several different kinds are selected, shows a small pending-groups side panel.
-    /// Every kind gets its own currency + unit price. On submit, one real vanilla offer is
-    /// sent per kind (the game has always been one kind / one currency per offer).
-    ///
-    /// Safety: submitting is intercepted by an AddOfferWindow.AddOffer prefix. Only when
-    /// Debug.DryRunGroupedSubmit is false does the code call RagFair.AddOffer.
+    /// v0.8.0 master/detail grouped offers.
+    /// A read-only pending-cards strip sits between the fee row and the submit button.
+    /// Clicking a card makes that kind the active item: the vanilla quote area (preview,
+    /// market price rows, three currency RequirementViews) is switched to that kind.
+    /// Every kind has its own currency + unit price, retained while switching.
+    /// Submitting is hard-gated: active-offer quota = MaxOffersCount - MyOffersCount,
+    /// and if the pending kinds do not fit, NOTHING is sent.
     /// </summary>
     internal static class GroupedQuotesPatch
     {
         private const string PanelName = "RMC_PendingGroupsPanel";
-        private const float PanelWidth = 354f;
         private const int MaxPrice = 100000000;
         private const string Prefix = "[RMC] ";
-
-        private static readonly ECurrencyType[] CurrencyChoices = new ECurrencyType[]
-        {
-            ECurrencyType.RUB, ECurrencyType.USD, ECurrencyType.EUR
-        };
-
-        private static readonly string[] CurrencyGlyphs = new string[]
-        {
-            "\u20BD", "$", "\u20AC"
-        };
+        private const int Columns = 3;
+        private const float PanelHeight = 104f;
+        private const float HeaderHeight = 19f;
+        private const float ViewportPadding = 3f;
+        private const float CardGap = 6f;
+        private const float CardHeight = 58f;
+        private const float RowHeight = 62f;
 
         private sealed class GroupEntry
         {
@@ -46,9 +43,9 @@ namespace RagfairMultiCurrency.Patches
             public int Quantity;
             public ECurrencyType Currency = ECurrencyType.RUB;
             public int Price;
-            public ClickableUIText[] CurrencyChips;
-            public TMP_InputField PriceInput;
-            public GameObject Row;
+            public GameObject Card;
+            public Image CardBackground;
+            public Outline CardOutline;
         }
 
         private sealed class GroupPayload
@@ -67,11 +64,14 @@ namespace RagfairMultiCurrency.Patches
         private static AddOfferWindow _window;
         private static bool _shown;
         private static string _lastSignature = string.Empty;
-        private static string _submitMessage = string.Empty;
         private static readonly List<GroupEntry> _groups = new List<GroupEntry>();
+        private static GroupEntry _active;
         private static RectTransform _panelRoot;
-        private static TextMeshProUGUI _summaryLabel;
-        private static TextMeshProUGUI _statusLabel;
+        private static ScrollRect _scroll;
+        private static TextMeshProUGUI _quotaLabel;
+        private static bool _loadingGroup;
+        private static string _notice = string.Empty;
+        private static float _noticeUntil;
 
         private static void Log(string text)
         {
@@ -90,7 +90,7 @@ namespace RagfairMultiCurrency.Patches
             return field == null ? null : field.GetValue(instance) as T;
         }
 
-        // ---------------------------------------------------------------- Harmony entry points
+        // ---------------------------------------------------------------- Harmony hooks
 
         private static void ShowPostfix(AddOfferWindow __instance)
         {
@@ -99,10 +99,11 @@ namespace RagfairMultiCurrency.Patches
                 _window = __instance;
                 _shown = true;
                 _lastSignature = string.Empty;
-                _submitMessage = string.Empty;
+                _notice = string.Empty;
+                _active = null;
                 _groups.Clear();
                 DestroyPanel();
-                Log("grouped quote side panel armed");
+                Log("grouped master-detail armed");
             }
             catch (Exception ex) { LogError("grouped show failed: " + ex); }
         }
@@ -114,6 +115,7 @@ namespace RagfairMultiCurrency.Patches
                 if (!ReferenceEquals(__instance, _window)) return;
                 _shown = false;
                 _lastSignature = string.Empty;
+                _active = null;
                 _groups.Clear();
                 DestroyPanel();
             }
@@ -129,6 +131,7 @@ namespace RagfairMultiCurrency.Patches
                 {
                     if (_panelRoot != null) DestroyPanel();
                     if (_groups.Count > 0) _groups.Clear();
+                    _active = null;
                     _lastSignature = string.Empty;
                     return;
                 }
@@ -144,27 +147,46 @@ namespace RagfairMultiCurrency.Patches
                 selected.Sort(delegate(Item a, Item b) { return string.CompareOrdinal(a.TemplateId.ToString() + "|" + a.Id, b.TemplateId.ToString() + "|" + b.Id); });
 
                 string signature = BuildSignature(selected);
-                if (signature == _lastSignature) return;
+                if (signature == _lastSignature)
+                {
+                    if (_groups.Count >= 2)
+                    {
+                        Item selectedNow = GetField<Item>(__instance, "_selectedItem");
+                        if (_active != null && selectedNow != null && !ReferenceEquals(selectedNow, _active.Representative) && !SameKind(selectedNow, _active.Representative))
+                        {
+                            Log("active mismatch (native selected item changed), restoring green area to active card");
+                            ActivateGroup(__instance, _active, true);
+                        }
+                        else { SyncActiveState(__instance); UpdateStatus(__instance); }
+                    }
+                    return;
+                }
                 _lastSignature = signature;
+                _notice = string.Empty;
 
                 if (selected.Count == 0)
                 {
                     _groups.Clear();
+                    _active = null;
                     DestroyPanel();
                     return;
                 }
 
+                SyncActiveState(__instance);
                 BuildGroups(selected);
-                if (_groups.Count < 2)
-                {
-                    // Single-kind selection keeps the original add-offer UI exactly as before.
-                    DestroyPanel();
-                    return;
-                }
+                if (_active == null || !_groups.Contains(_active)) _active = _groups[0];
 
-                _submitMessage = string.Empty;
-                RebuildPanel(__instance);
-                UpdateStatus(__instance);
+                if (_groups.Count >= 2)
+                {
+                    RebuildPanel(__instance);
+                    ActivateGroup(__instance, _active, true);
+                    UpdateStatus(__instance);
+                }
+                else
+                {
+                    DestroyPanel();
+                    ActivateGroup(__instance, _groups[0], true);
+                }
             }
             catch (Exception ex) { LogError("grouped update failed: " + ex); }
         }
@@ -174,16 +196,12 @@ namespace RagfairMultiCurrency.Patches
             if (!_shown || !ReferenceEquals(__instance, _window)) return true;
             if (!MultiCurrencyPlugin.Enabled.Value || !MultiCurrencyPlugin.GroupedQuotes.Value) return true;
             if (_groups.Count < 2) return true;
-
-            try
-            {
-                SubmitGrouped(__instance);
-            }
+            try { SubmitGrouped(__instance); }
             catch (Exception ex) { LogError("grouped submit failed: " + ex); }
-            return false; // never let vanilla run its IsAllSelectedItemSame rejection (or a wrong single offer)
+            return false;
         }
 
-        // ---------------------------------------------------------------- selection sync
+        // ---------------------------------------------------------------- selection -> groups
 
         private static string BuildSignature(List<Item> items)
         {
@@ -240,17 +258,15 @@ namespace RagfairMultiCurrency.Patches
                 next.Add(found);
             }
 
-            // Reset the state that is recomputed from the current selection; keep Price/Currency.
             for (int i = 0; i < next.Count; i++)
             {
                 GroupEntry g = next[i];
                 g.Items.Clear();
                 g.Quantity = 0;
-                g.CurrencyChips = null;
-                g.PriceInput = null;
-                g.Row = null;
+                g.Card = null;
+                g.CardBackground = null;
+                g.CardOutline = null;
             }
-
             for (int i = 0; i < items.Count; i++)
             {
                 GroupEntry g = assignment[i];
@@ -262,279 +278,7 @@ namespace RagfairMultiCurrency.Patches
             _groups.AddRange(next);
         }
 
-        // ---------------------------------------------------------------- sidebar UI
-
-        private static void PlaceTopLeft(RectTransform rt, float x, float y, float width, float height)
-        {
-            rt.anchorMin = rt.anchorMax = new Vector2(0f, 1f);
-            rt.pivot = new Vector2(0f, 1f);
-            rt.anchoredPosition = new Vector2(x, -y);
-            rt.sizeDelta = new Vector2(width, height);
-        }
-
-        private static TextMeshProUGUI CloneText(TextMeshProUGUI template, Transform parent, string name)
-        {
-            TextMeshProUGUI text = UnityEngine.Object.Instantiate<TextMeshProUGUI>(template, parent, false);
-            text.name = name;
-            text.raycastTarget = false;
-            return text;
-        }
-
-        private static ClickableUIText FindClickableTemplate(AddOfferWindow window)
-        {
-            ClickableUIText[] all = window.GetComponentsInChildren<ClickableUIText>(true);
-            for (int i = 0; i < all.Length; i++)
-            {
-                ClickableUIText c = all[i];
-                if (c != null && c.name != null && c.name.StartsWith("RMC_Header_", StringComparison.Ordinal)) return c;
-            }
-            ItemMarketPricesPanel panel = window.GetComponentInChildren<ItemMarketPricesPanel>(true);
-            return panel != null ? panel._lowestLabel : null;
-        }
-
-        private static void RebuildPanel(AddOfferWindow window)
-        {
-            DestroyPanel();
-
-            Transform inner = window.transform.Find("Inner");
-            if (inner == null) { LogError("grouped panel: Inner not found"); return; }
-
-            TextMeshProUGUI titleTemplate = GetField<TextMeshProUGUI>(window, "_categoryLabel");
-            RequirementView rubView = GetField<RequirementView>(window, "_rubRequirementView");
-            ClickableUIText clickTemplate = FindClickableTemplate(window);
-            if (titleTemplate == null || rubView == null || rubView._inputField == null || clickTemplate == null)
-            {
-                LogError("grouped panel: missing UI templates");
-                return;
-            }
-
-            float height = 50f + _groups.Count * 70f + 62f;
-            GameObject rootObject = new GameObject(PanelName, typeof(RectTransform));
-            RectTransform root = rootObject.GetComponent<RectTransform>();
-            root.SetParent(inner, false);
-            root.anchorMin = root.anchorMax = new Vector2(1f, 0.5f);
-            root.pivot = new Vector2(0f, 0.5f);
-            root.anchoredPosition = new Vector2(14f, 0f);
-            root.sizeDelta = new Vector2(PanelWidth, height);
-            LayoutElement layout = rootObject.AddComponent<LayoutElement>();
-            layout.ignoreLayout = true;
-            Image bg = rootObject.AddComponent<Image>();
-            bg.color = new Color(0.055f, 0.061f, 0.070f, 0.985f);
-            bg.raycastTarget = true;
-            CanvasGroup canvasGroup = rootObject.AddComponent<CanvasGroup>();
-            canvasGroup.interactable = true;
-            canvasGroup.blocksRaycasts = true;
-            rootObject.transform.SetAsLastSibling();
-            _panelRoot = root;
-
-            TextMeshProUGUI title = CloneText(titleTemplate, root, "RMC_PendingTitle");
-            PlaceTopLeft(title.rectTransform, 12f, 7f, PanelWidth - 24f, 25f);
-            title.text = "\u5F85\u4E0A\u67B6 \u00B7 \u5206\u7EC4\u62A5\u4EF7";
-            title.fontSize = 18f;
-            title.enableWordWrapping = false;
-            title.alignment = TextAlignmentOptions.Left;
-            title.color = new Color(0.95f, 0.93f, 0.85f, 1f);
-
-            TextMeshProUGUI subtitle = CloneText(titleTemplate, root, "RMC_PendingSubtitle");
-            PlaceTopLeft(subtitle.rectTransform, 12f, 29f, PanelWidth - 24f, 18f);
-            subtitle.text = "\u6BCF\u7C7B\u72EC\u7ACB\u9009\u8D27\u5E01 / \u586B\u5355\u4EF7 \u00B7 \u63D0\u4EA4\u540E\u5404\u53D1\u4E00\u5F20\u62A5\u4EF7\u5355";
-            subtitle.fontSize = 11f;
-            subtitle.enableWordWrapping = false;
-            subtitle.alignment = TextAlignmentOptions.Left;
-            subtitle.color = new Color(0.62f, 0.66f, 0.71f, 1f);
-
-            for (int i = 0; i < _groups.Count; i++)
-            {
-                GroupEntry entry = _groups[i];
-                GameObject rowObject = new GameObject("RMC_GroupRow_" + i, typeof(RectTransform));
-                RectTransform rowRect = rowObject.GetComponent<RectTransform>();
-                rowRect.SetParent(root, false);
-                PlaceTopLeft(rowRect, 8f, 50f + i * 70f, PanelWidth - 16f, 66f);
-                Image rowBg = rowObject.AddComponent<Image>();
-                rowBg.color = new Color(0.105f, 0.115f, 0.130f, 0.96f);
-                rowBg.raycastTarget = true;
-                entry.Row = rowObject;
-
-                TextMeshProUGUI label = CloneText(titleTemplate, rowRect, "RMC_GroupLabel_" + i);
-                PlaceTopLeft(label.rectTransform, 8f, 3f, 250f, 24f);
-                string displayName = entry.Representative.ShortName;
-                try { displayName = entry.Representative.ShortName.Localized(null); }
-                catch (Exception) { }
-                label.text = displayName;
-                label.fontSize = 15f;
-                label.enableWordWrapping = false;
-                label.alignment = TextAlignmentOptions.Left;
-                label.color = new Color(0.91f, 0.90f, 0.83f, 1f);
-
-                TextMeshProUGUI count = CloneText(titleTemplate, rowRect, "RMC_GroupCount_" + i);
-                PlaceTopLeft(count.rectTransform, 256f, 3f, 78f, 24f);
-                count.text = "\u00D7" + entry.Quantity.ToString(CultureInfo.InvariantCulture);
-                count.fontSize = 15f;
-                count.enableWordWrapping = false;
-                count.alignment = TextAlignmentOptions.Right;
-                count.color = new Color(0.72f, 0.76f, 0.80f, 1f);
-
-                entry.CurrencyChips = new ClickableUIText[CurrencyChoices.Length];
-                for (int j = 0; j < CurrencyChoices.Length; j++)
-                {
-                    ClickableUIText chip = UnityEngine.Object.Instantiate<ClickableUIText>(clickTemplate, rowRect, false);
-                    chip.name = "RMC_GroupCurrency_" + i + "_" + j;
-                    chip.gameObject.SetActive(true);
-                    RectTransform chipRect = chip.GetComponent<RectTransform>();
-                    PlaceTopLeft(chipRect, 7f + j * 25f, 32f, 23f, 25f);
-                    chip._textMessage.fontSize = 16f;
-                    chip._textMessage.alignment = TextAlignmentOptions.Center;
-                    chip._textMessage.enableWordWrapping = false;
-                    entry.CurrencyChips[j] = chip;
-                }
-
-                ValidationInputField field = UnityEngine.Object.Instantiate<ValidationInputField>(rubView._inputField, rowRect, false);
-                field.name = "RMC_GroupPrice_" + i;
-                field.gameObject.SetActive(true);
-                PlaceTopLeft(field.GetComponent<RectTransform>(), 86f, 30f, PanelWidth - 16f - 86f - 8f, 30f);
-                field.onValueChanged.RemoveAllListeners();
-                field.onEndEdit.RemoveAllListeners();
-                field.contentType = TMP_InputField.ContentType.IntegerNumber;
-                field.characterLimit = 9;
-                if (field.textComponent != null) field.textComponent.fontSize = 14f;
-                TMP_Text placeholder = field.placeholder as TMP_Text;
-                if (placeholder != null)
-                {
-                    placeholder.text = "\u5355\u4EF7";
-                    placeholder.fontSize = 12f;
-                }
-                field.text = entry.Price > 0 ? entry.Price.ToString(CultureInfo.InvariantCulture) : string.Empty;
-                GroupEntry captured = entry;
-                field.onValueChanged.AddListener(delegate(string value) { OnPriceChanged(captured, value); });
-                field.onEndEdit.AddListener(delegate(string value) { OnPriceEndEdit(captured); });
-                entry.PriceInput = field;
-
-                RefreshCurrencyChips(entry);
-            }
-
-            float footerTop = 50f + _groups.Count * 70f + 2f;
-            _summaryLabel = CloneText(titleTemplate, root, "RMC_PendingSummary");
-            PlaceTopLeft(_summaryLabel.rectTransform, 12f, footerTop, PanelWidth - 24f, 20f);
-            _summaryLabel.fontSize = 12f;
-            _summaryLabel.enableWordWrapping = false;
-            _summaryLabel.alignment = TextAlignmentOptions.Left;
-            _summaryLabel.color = new Color(0.64f, 0.68f, 0.73f, 1f);
-
-            _statusLabel = CloneText(titleTemplate, root, "RMC_PendingStatus");
-            PlaceTopLeft(_statusLabel.rectTransform, 12f, footerTop + 21f, PanelWidth - 24f, 30f);
-            _statusLabel.fontSize = 11f;
-            _statusLabel.enableWordWrapping = true;
-            _statusLabel.alignment = TextAlignmentOptions.TopLeft;
-            _statusLabel.color = new Color(0.95f, 0.80f, 0.45f, 1f);
-
-            Log("grouped panel built; kinds=" + _groups.Count);
-        }
-
-        private static void DestroyPanel()
-        {
-            if (_panelRoot != null)
-            {
-                GameObject old = _panelRoot.gameObject;
-                old.SetActive(false);
-                UnityEngine.Object.Destroy(old);
-                _panelRoot = null;
-            }
-            _summaryLabel = null;
-            _statusLabel = null;
-            for (int i = 0; i < _groups.Count; i++)
-            {
-                _groups[i].CurrencyChips = null;
-                _groups[i].PriceInput = null;
-                _groups[i].Row = null;
-            }
-        }
-
-        private static void RefreshCurrencyChips(GroupEntry entry)
-        {
-            if (entry == null || entry.CurrencyChips == null) return;
-            for (int j = 0; j < entry.CurrencyChips.Length && j < CurrencyChoices.Length; j++)
-            {
-                ClickableUIText chip = entry.CurrencyChips[j];
-                if (chip == null) continue;
-                ECurrencyType currency = CurrencyChoices[j];
-                string glyph = CurrencyGlyphs[j];
-                string text = currency == entry.Currency
-                    ? "<color=#FFD54A><b>" + glyph + "</b></color>"
-                    : "<color=#8792A2>" + glyph + "</color>";
-                GroupEntry capturedEntry = entry;
-                ECurrencyType capturedCurrency = currency;
-                chip.SetText(
-                    text,
-                    new Action<PointerEventData>(delegate(PointerEventData data) { SelectCurrency(capturedEntry, capturedCurrency); }),
-                    new Action<string>(delegate(string link) { }));
-            }
-        }
-
-        private static void SelectCurrency(GroupEntry entry, ECurrencyType currency)
-        {
-            entry.Currency = currency;
-            _submitMessage = string.Empty;
-            RefreshCurrencyChips(entry);
-            UpdateStatus(_window);
-        }
-
-        private static int ParsePrice(string raw)
-        {
-            if (string.IsNullOrEmpty(raw)) return 0;
-            long value = 0;
-            for (int i = 0; i < raw.Length; i++)
-            {
-                char c = raw[i];
-                if (c < '0' || c > '9') continue;
-                value = value * 10 + (c - '0');
-                if (value >= MaxPrice) return MaxPrice;
-            }
-            return (int)value;
-        }
-
-        private static void OnPriceChanged(GroupEntry entry, string raw)
-        {
-            entry.Price = ParsePrice(raw);
-            _submitMessage = string.Empty;
-            UpdateStatus(_window);
-        }
-
-        private static void OnPriceEndEdit(GroupEntry entry)
-        {
-            if (entry == null || entry.PriceInput == null) return;
-            entry.PriceInput.SetTextWithoutNotify(entry.Price > 0 ? entry.Price.ToString(CultureInfo.InvariantCulture) : string.Empty);
-            UpdateStatus(_window);
-        }
-
-        private static void UpdateStatus(AddOfferWindow window)
-        {
-            if (window == null) return;
-            int missing = 0;
-            int total = 0;
-            for (int i = 0; i < _groups.Count; i++)
-            {
-                if (_groups[i].Price <= 0) missing++;
-                total += _groups[i].Quantity;
-            }
-
-            bool ready = _groups.Count >= 2 && missing == 0;
-            DefaultUIButton button = GetField<DefaultUIButton>(window, "_addOfferButton");
-            if (button != null) button.Interactable = ready;
-
-            if (_summaryLabel != null)
-            {
-                _summaryLabel.text = "\u5F85\u4E0A\u67B6 \u00B7 " + _groups.Count + " \u7C7B / " + total + " \u4EF6 \u00B7 \u63D0\u4EA4\u540E\u62C6\u6210 " + _groups.Count + " \u5F20\u72EC\u7ACB\u62A5\u4EF7\u5355";
-            }
-
-            if (_statusLabel != null)
-            {
-                if (!string.IsNullOrEmpty(_submitMessage)) _statusLabel.text = _submitMessage;
-                else if (missing > 0) _statusLabel.text = "\u8FD8\u5DEE " + missing + " \u7EC4\u672A\u586B\u5355\u4EF7\uFF0C\u586B\u6EE1\u540E\u624D\u80FD\u63D0\u4EA4\u3002";
-                else _statusLabel.text = "\u5DF2\u5C31\u7EEA\uFF1A\u70B9\u4E0B\u65B9\u63D0\u4EA4\u4F1A\u6309\u7C7B\u62C6\u6210 " + _groups.Count + " \u5F20\u72EC\u7ACB\u62A5\u4EF7\u5355\u3002";
-            }
-        }
-
-        // ---------------------------------------------------------------- submission
+        // ---------------------------------------------------------------- native currency views
 
         private static List<RequirementView> CollectRequirementViews(AddOfferWindow window)
         {
@@ -546,6 +290,25 @@ namespace RagfairMultiCurrency.Patches
                 for (int i = 0; i < array.Length; i++)
                     if (array[i] != null && !views.Contains(array[i])) views.Add(array[i]);
             return views;
+        }
+
+        private static List<RequirementView> CollectCurrencyViews(AddOfferWindow window)
+        {
+            List<RequirementView> all = CollectRequirementViews(window);
+            List<RequirementView> result = new List<RequirementView>();
+            for (int i = 0; i < all.Count; i++)
+            {
+                ECurrencyType c = all[i]._currency;
+                if (c == ECurrencyType.RUB || c == ECurrencyType.USD || c == ECurrencyType.EUR) result.Add(all[i]);
+            }
+            return result;
+        }
+
+        private static int ReadRequirementCount(RequirementView view)
+        {
+            if (view == null) return 0;
+            try { return view.Requirement.IntCount; }
+            catch (Exception) { return 0; }
         }
 
         private static string CurrencyTemplateId(AddOfferWindow window, ECurrencyType currency)
@@ -562,20 +325,445 @@ namespace RagfairMultiCurrency.Patches
             return null;
         }
 
+        /// <summary>Store the three native currency inputs (the green quote editor) into the active group.</summary>
+        private static void SyncActiveState(AddOfferWindow window)
+        {
+            if (_loadingGroup || _active == null) return;
+            try
+            {
+                List<RequirementView> views = CollectCurrencyViews(window);
+                int nonzero = 0;
+                ECurrencyType picked = _active.Currency;
+                int price = 0;
+                for (int i = 0; i < views.Count; i++)
+                {
+                    int n = ReadRequirementCount(views[i]);
+                    if (n > 0)
+                    {
+                        nonzero++;
+                        if (nonzero == 1) { picked = views[i]._currency; price = n; }
+                    }
+                }
+                if (nonzero >= 1) { _active.Currency = picked; _active.Price = price; }
+                else _active.Price = 0;
+            }
+            catch (Exception ex) { LogError("sync active state failed: " + ex); }
+        }
+
+        /// <summary>Load the active group's currency/price back into the native RequirementViews.</summary>
+        private static void LoadEntryIntoViews(AddOfferWindow window, GroupEntry entry)
+        {
+            List<RequirementView> views = CollectCurrencyViews(window);
+            for (int i = 0; i < views.Count; i++)
+            {
+                RequirementView view = views[i];
+                try
+                {
+                    bool selectedCurrency = view._currency == entry.Currency;
+                    view.SetValue(selectedCurrency && entry.Price > 0 ? entry.Price.ToString(CultureInfo.InvariantCulture) : string.Empty);
+                }
+                catch (Exception ex) { LogError("load requirement view failed: " + ex); }
+            }
+        }
+
+        private static void ActivateGroup(AddOfferWindow window, GroupEntry entry, bool force)
+        {
+            if (entry == null) return;
+            if (!ReferenceEquals(_active, entry))
+            {
+                if (_active != null) SyncActiveState(window);
+                _active = entry;
+                force = true;
+            }
+            if (!force) { RefreshCardStyles(); UpdateStatus(window); return; }
+
+            _loadingGroup = true;
+            try
+            {
+                // EFT ItemSelectionChanged() uses _offerContext.SelectedItem (not its item arg) for the
+                // preview/labels and writes that back to _selectedItem. Make it our active kind, and
+                // null _selectedItem so its "template changed" block really refreshes the green area.
+                RagfairNewOfferContext context = GetField<RagfairNewOfferContext>(window, "_offerContext");
+                if (context != null) context.SelectedItem = entry.Representative;
+                FieldInfo selectedItemField = typeof(AddOfferWindow).GetField("_selectedItem", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (selectedItemField != null) selectedItemField.SetValue(window, null);
+                window.ItemSelectionChanged(entry.Representative, true); // native: preview + ItemInfoWindowLabels + price panel
+                LoadEntryIntoViews(window, entry);
+                window.SetPrices();
+            }
+            catch (Exception ex) { LogError("activate group failed: " + ex); }
+            finally { _loadingGroup = false; }
+
+            UpdateSelectedCountLabel(window);
+            RefreshCardStyles();
+            UpdateStatus(window);
+        }
+
+        private static void UpdateSelectedCountLabel(AddOfferWindow window)
+        {
+            if (window == null || _active == null) return;
+            TextMeshProUGUI label = GetField<TextMeshProUGUI>(window, "_selectedCountLabel");
+            if (label != null)
+            {
+                string want = "\u00D7" + _active.Quantity.ToString(CultureInfo.InvariantCulture);
+                if (label.text != want) label.text = want;
+            }
+        }
+
+        private static void OnCardClicked(GroupEntry entry)
+        {
+            try
+            {
+                if (!_shown || entry == null) return;
+                if (ReferenceEquals(entry, _active)) return;
+                ActivateGroup(_window, entry, true);
+            }
+            catch (Exception ex) { LogError("card click failed: " + ex); }
+        }
+
+        // ---------------------------------------------------------------- readonly pending cards (under fee row)
+
+        private static void SetTopStretch(RectTransform rt, float top, float height, float leftPad, float rightPad)
+        {
+            rt.anchorMin = new Vector2(0f, 1f);
+            rt.anchorMax = new Vector2(1f, 1f);
+            rt.pivot = new Vector2(0.5f, 1f);
+            rt.anchoredPosition = new Vector2((leftPad - rightPad) * 0.5f, -top);
+            rt.sizeDelta = new Vector2(-(leftPad + rightPad), height);
+        }
+
+        private static TextMeshProUGUI CloneText(TextMeshProUGUI template, Transform parent, string name)
+        {
+            TextMeshProUGUI text = UnityEngine.Object.Instantiate<TextMeshProUGUI>(template, parent, false);
+            text.name = name;
+            text.raycastTarget = false;
+            return text;
+        }
+
+        private static Transform FindRequirementPart(AddOfferWindow window)
+        {
+            Transform inner = window.transform.Find("Inner");
+            if (inner == null) return null;
+            return inner.Find("Contents/Right Part/RequirementContainer/RequirementPart");
+        }
+
+        private static void RebuildPanel(AddOfferWindow window)
+        {
+            DestroyPanel();
+
+            Transform reqPart = FindRequirementPart(window);
+            if (reqPart == null) { LogError("pending panel: RequirementPart not found"); return; }
+            Transform placePanel = reqPart.Find("PlaceOfferPanel");
+            if (placePanel == null) { LogError("pending panel: PlaceOfferPanel not found"); return; }
+
+            TextMeshProUGUI titleTemplate = GetField<TextMeshProUGUI>(window, "_categoryLabel");
+            if (titleTemplate == null) { LogError("pending panel: no text template"); return; }
+
+            GameObject rootGo = new GameObject(PanelName, typeof(RectTransform));
+            RectTransform root = rootGo.GetComponent<RectTransform>();
+            root.SetParent(reqPart, false);
+            root.SetSiblingIndex(placePanel.GetSiblingIndex());
+            LayoutElement layout = rootGo.AddComponent<LayoutElement>();
+            layout.preferredHeight = PanelHeight;
+            layout.minHeight = PanelHeight;
+            layout.flexibleHeight = 0f;
+            Image background = rootGo.AddComponent<Image>();
+            background.color = new Color(0.045f, 0.048f, 0.055f, 0.96f);
+            background.raycastTarget = true;
+            _panelRoot = root;
+
+            _quotaLabel = CloneText(titleTemplate, root, "RMC_PendingQuota");
+            SetTopStretch(_quotaLabel.rectTransform, 0f, HeaderHeight, 6f, 6f);
+            _quotaLabel.fontSize = 11.5f;
+            _quotaLabel.enableWordWrapping = false;
+            _quotaLabel.alignment = TextAlignmentOptions.Left;
+            _quotaLabel.color = new Color(0.78f, 0.81f, 0.86f, 1f);
+            _quotaLabel.text = "\u5F85\u4E0A\u67B6\uFF1A\u8BFB\u53D6\u4E2D\u2026";
+
+            GameObject viewportGo = new GameObject("RMC_PendingViewport", typeof(RectTransform));
+            RectTransform viewport = viewportGo.GetComponent<RectTransform>();
+            viewport.SetParent(root, false);
+            SetTopStretch(viewport, HeaderHeight, PanelHeight - HeaderHeight - ViewportPadding, 4f, 4f);
+            Image viewportHit = viewportGo.AddComponent<Image>();
+            viewportHit.color = new Color(0f, 0f, 0f, 0f);
+            viewportHit.raycastTarget = true;
+            viewportGo.AddComponent<RectMask2D>();
+
+            GameObject contentGo = new GameObject("RMC_PendingCards", typeof(RectTransform));
+            RectTransform content = contentGo.GetComponent<RectTransform>();
+            content.SetParent(viewport, false);
+            content.anchorMin = new Vector2(0f, 1f);
+            content.anchorMax = new Vector2(1f, 1f);
+            content.pivot = new Vector2(0.5f, 1f);
+            content.anchoredPosition = Vector2.zero;
+
+            int rows = Math.Max(1, (_groups.Count + Columns - 1) / Columns);
+            content.sizeDelta = new Vector2(0f, rows * RowHeight);
+            Image contentHit = contentGo.AddComponent<Image>();
+            contentHit.color = new Color(0f, 0f, 0f, 0f);
+            contentHit.raycastTarget = true;
+
+            _scroll = viewportGo.AddComponent<ScrollRect>();
+            _scroll.viewport = viewport;
+            _scroll.content = content;
+            _scroll.horizontal = false;
+            _scroll.vertical = true;
+            _scroll.movementType = ScrollRect.MovementType.Clamped;
+            _scroll.scrollSensitivity = 28f;
+            _scroll.inertia = false;
+
+            RectTransform reqRect = reqPart as RectTransform;
+            float width = reqRect != null ? reqRect.rect.width : 502f;
+            if (width < 100f) width = 502f;
+            // The vertical LayoutGroup controls height; width must be declared here (or it collapses to 0).
+            layout.preferredWidth = width;
+            layout.minWidth = width;
+            layout.flexibleWidth = 0f;
+            root.anchorMin = new Vector2(0f, 1f);
+            root.anchorMax = new Vector2(1f, 1f);
+            root.pivot = new Vector2(0.5f, 1f);
+            float usable = width - 8f;
+            float cardWidth = (usable - CardGap * (Columns - 1)) / Columns;
+
+            for (int i = 0; i < _groups.Count; i++)
+            {
+                GroupEntry entry = _groups[i];
+                GameObject cardGo = new GameObject("RMC_PendingCard_" + i, typeof(RectTransform));
+                RectTransform card = cardGo.GetComponent<RectTransform>();
+                card.SetParent(content, false);
+                int col = i % Columns;
+                int row = i / Columns;
+                card.anchorMin = card.anchorMax = new Vector2(0f, 1f);
+                card.pivot = new Vector2(0f, 1f);
+                card.anchoredPosition = new Vector2(col * (cardWidth + CardGap), -row * RowHeight);
+                card.sizeDelta = new Vector2(cardWidth, CardHeight);
+
+                Image cardBg = cardGo.AddComponent<Image>();
+                cardBg.color = new Color(0.105f, 0.115f, 0.130f, 0.98f);
+                cardBg.raycastTarget = true;
+
+                Button button = cardGo.AddComponent<Button>();
+                button.targetGraphic = cardBg;
+                button.transition = Selectable.Transition.None;
+                GroupEntry capturedEntry = entry;
+                button.onClick.AddListener(new UnityEngine.Events.UnityAction(delegate { OnCardClicked(capturedEntry); }));
+
+                Outline outline = cardGo.AddComponent<Outline>();
+                outline.effectColor = new Color(1f, 0.78f, 0.25f, 0.95f);
+                outline.effectDistance = new Vector2(2f, -2f);
+                outline.useGraphicAlpha = true;
+                outline.enabled = false;
+
+                // Item thumbnail: reuse the vanilla ItemView's already loaded sprite.
+                GameObject iconGo = new GameObject("RMC_PendingIcon", typeof(RectTransform));
+                RectTransform iconRect = iconGo.GetComponent<RectTransform>();
+                iconRect.SetParent(card, false);
+                iconRect.anchorMin = iconRect.anchorMax = new Vector2(0f, 1f);
+                iconRect.pivot = new Vector2(0f, 1f);
+                iconRect.anchoredPosition = new Vector2(5f, -7f);
+                iconRect.sizeDelta = new Vector2(42f, 42f);
+                Image icon = iconGo.AddComponent<Image>();
+                icon.raycastTarget = false;
+                icon.preserveAspect = true;
+                icon.color = Color.white;
+                Sprite sprite = FindPendingIcon(window, entry);
+                if (sprite != null)
+                {
+                    icon.sprite = sprite;
+                    icon.enabled = true;
+                }
+                else icon.enabled = false;
+
+                TextMeshProUGUI name = CloneText(titleTemplate, card, "RMC_PendingName_" + i);
+                name.text = ShortenName(entry.Representative.ShortName.Localized(null));
+                name.fontSize = 12f;
+                name.enableWordWrapping = false;
+                name.alignment = TextAlignmentOptions.MidlineLeft;
+                name.color = new Color(0.90f, 0.90f, 0.85f, 1f);
+                name.rectTransform.anchorMin = name.rectTransform.anchorMax = new Vector2(0f, 1f);
+                name.rectTransform.pivot = new Vector2(0f, 1f);
+                name.rectTransform.anchoredPosition = new Vector2(50f, -6f);
+                name.rectTransform.sizeDelta = new Vector2(cardWidth - 54f, 22f);
+
+                TextMeshProUGUI qty = CloneText(titleTemplate, card, "RMC_PendingQty_" + i);
+                qty.text = "\u00D7" + entry.Quantity.ToString(CultureInfo.InvariantCulture);
+                qty.fontSize = 12.5f;
+                qty.enableWordWrapping = false;
+                qty.alignment = TextAlignmentOptions.MidlineLeft;
+                qty.color = new Color(0.96f, 0.78f, 0.30f, 1f);
+                qty.rectTransform.anchorMin = qty.rectTransform.anchorMax = new Vector2(0f, 1f);
+                qty.rectTransform.pivot = new Vector2(0f, 1f);
+                qty.rectTransform.anchoredPosition = new Vector2(50f, -27f);
+                qty.rectTransform.sizeDelta = new Vector2(cardWidth - 54f, 20f);
+
+                entry.Card = cardGo;
+                entry.CardBackground = cardBg;
+                entry.CardOutline = outline;
+            }
+
+            _scroll.verticalNormalizedPosition = 1f;
+            RefreshCardStyles();
+            Log("pending panel rebuilt: groups=" + _groups.Count + " width=" + width.ToString("0.#") + " panelH=" + PanelHeight);
+        }
+
+        private static string ShortenName(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            if (text.Length <= 16) return text;
+            return text.Substring(0, 15) + "\u2026";
+        }
+
+        private static Sprite FindPendingIcon(AddOfferWindow window, GroupEntry entry)
+        {
+            try
+            {
+                RagfairNewOfferItemView[] views = window.GetComponentsInChildren<RagfairNewOfferItemView>(true);
+                for (int i = 0; i < views.Length; i++)
+                {
+                    RagfairNewOfferItemView view = views[i];
+                    if (view == null || view.Item == null) continue;
+                    if (!ReferenceEquals(view.Item, entry.Representative) && view.Item.Id != entry.Representative.Id)
+                    {
+                        bool matchedItem = false;
+                        for (int k = 0; k < entry.Items.Count; k++) if (view.Item.Id == entry.Items[k].Id) { matchedItem = true; break; }
+                        if (!matchedItem) continue;
+                    }
+                    Image main = view.MainImage;
+                    if (main != null && main.sprite != null) return main.sprite;
+                }
+            }
+            catch (Exception ex) { LogError("find pending icon failed: " + ex); }
+            return null;
+        }
+
+        private static void RefreshCardStyles()
+        {
+            for (int i = 0; i < _groups.Count; i++)
+            {
+                GroupEntry g = _groups[i];
+                if (g.CardBackground == null) continue;
+                bool selected = ReferenceEquals(g, _active);
+                g.CardBackground.color = selected
+                    ? new Color(0.30f, 0.24f, 0.11f, 0.98f)
+                    : new Color(0.105f, 0.115f, 0.130f, 0.98f);
+                if (g.CardOutline != null) g.CardOutline.enabled = selected;
+            }
+        }
+
+        private static void DestroyPanel()
+        {
+            if (_panelRoot != null)
+            {
+                GameObject old = _panelRoot.gameObject;
+                old.SetActive(false);
+                UnityEngine.Object.Destroy(old);
+                _panelRoot = null;
+            }
+            _scroll = null;
+            _quotaLabel = null;
+            for (int i = 0; i < _groups.Count; i++)
+            {
+                _groups[i].Card = null;
+                _groups[i].CardBackground = null;
+                _groups[i].CardOutline = null;
+            }
+        }
+
+        // ---------------------------------------------------------------- quota + status
+
+        private static int GetRemaining(AddOfferWindow window, out int myCount, out int maxCount)
+        {
+            myCount = 0;
+            maxCount = 0;
+            RagFair ragfair = GetField<RagFair>(window, "_ragfair");
+            if (ragfair == null) return 0;
+            try
+            {
+                myCount = ragfair.MyOffersCount;
+                maxCount = ragfair.MaxOffersCount;
+            }
+            catch (Exception) { return 0; }
+            return Math.Max(0, maxCount - myCount);
+        }
+
+        private static void UpdateStatus(AddOfferWindow window)
+        {
+            if (window == null || _groups.Count < 2) return;
+            SyncActiveState(window);
+            UpdateSelectedCountLabel(window);
+
+            int myCount, maxCount;
+            int remaining = GetRemaining(window, out myCount, out maxCount);
+            bool haveRagfair = GetField<RagFair>(window, "_ragfair") != null;
+            int missing = 0, total = 0;
+            for (int i = 0; i < _groups.Count; i++)
+            {
+                if (_groups[i].Price <= 0) missing++;
+                total += _groups[i].Quantity;
+            }
+            bool quotaOk = haveRagfair && _groups.Count <= remaining;
+            bool ready = quotaOk && missing == 0;
+
+            DefaultUIButton button = GetField<DefaultUIButton>(window, "_addOfferButton");
+            if (button != null && button.Interactable != ready) button.Interactable = ready;
+            if (_quotaLabel == null) return;
+
+            bool noticeActive = !string.IsNullOrEmpty(_notice) && Time.unscaledTime < _noticeUntil;
+            string text;
+            Color color;
+            if (noticeActive) { text = _notice; color = new Color(1f, 0.70f, 0.35f, 1f); }
+            else if (!haveRagfair) { text = "\u5F85\u4E0A\u67B6 " + _groups.Count + " \u7C7B \u00B7 \u5728\u552E\u989D\u5EA6\u8BFB\u53D6\u5931\u8D25\uFF0C\u6682\u4E0D\u53EF\u63D0\u4EA4"; color = new Color(1f, 0.55f, 0.35f, 1f); }
+            else if (!quotaOk)
+            {
+                int over = _groups.Count - remaining;
+                text = "\u5728\u552E " + myCount + "/" + maxCount + " \u00B7 \u8FD8\u80FD\u4E0A " + remaining + " \u7C7B \u00B7 \u5DF2\u9009 " + _groups.Count + " \u7C7B\uFF0C\u8D85\u51FA " + over + " \u7C7B\uFF1A\u8BF7\u53D6\u6D88 " + over + " \u7C7B\u6216\u7B49\u7A7A\u4F4D";
+                color = new Color(1f, 0.60f, 0.35f, 1f);
+            }
+            else if (missing > 0)
+            {
+                text = "\u5728\u552E " + myCount + "/" + maxCount + " \u00B7 \u8FD8\u80FD\u4E0A " + remaining + " \u7C7B \u00B7 \u5F85\u4E0A\u67B6 " + _groups.Count + " \u7C7B/" + total + " \u4EF6 \u00B7 \u8FD8\u5DEE " + missing + " \u7C7B\u672A\u586B\u5355\u4EF7";
+                color = new Color(0.78f, 0.81f, 0.86f, 1f);
+            }
+            else
+            {
+                text = "\u5728\u552E " + myCount + "/" + maxCount + " \u00B7 \u8FD8\u80FD\u4E0A " + remaining + " \u7C7B \u00B7 \u5DF2\u5C31\u7EEA\uFF1A\u63D0\u4EA4\u5C06\u62C6\u6210 " + _groups.Count + " \u5F20\u72EC\u7ACB\u62A5\u4EF7\u5355";
+                color = new Color(0.68f, 0.87f, 0.62f, 1f);
+            }
+            if (_quotaLabel.text != text) _quotaLabel.text = text;
+            if (_quotaLabel.color != color) _quotaLabel.color = color;
+        }
+
+        private static void Notice(string text)
+        {
+            _notice = text;
+            _noticeUntil = Time.unscaledTime + 4f;
+            Log("notice: " + text);
+            if (_window != null) UpdateStatus(_window);
+        }
+
+        // ---------------------------------------------------------------- submitting
+
         private static void SubmitGrouped(AddOfferWindow window)
         {
             if (_groups.Count < 2) return;
+            SyncActiveState(window);
+            _notice = string.Empty;
 
-            int missing = 0;
-            for (int i = 0; i < _groups.Count; i++) if (_groups[i].Price <= 0) missing++;
-            if (missing > 0)
+            RagFair ragfair = GetField<RagFair>(window, "_ragfair");
+            int myCount = ragfair != null ? ragfair.MyOffersCount : 0;
+            int maxCount = ragfair != null ? ragfair.MaxOffersCount : 0;
+            int remaining = ragfair != null ? Math.Max(0, maxCount - myCount) : 0;
+            if (ragfair == null || _groups.Count > remaining)
             {
-                _submitMessage = "\u8FD8\u5DEE " + missing + " \u7EC4\u5355\u4EF7\uFF0C\u672A\u63D0\u4EA4\u4EFB\u4F55\u62A5\u4EF7\u5355\u3002";
+                Log("blocked by active offer quota: selectedKinds=" + _groups.Count + " myOffers=" + myCount + " maxOffers=" + maxCount + " remaining=" + remaining);
                 UpdateStatus(window);
                 return;
             }
 
-            // Native per-template restrictions. SelectedItem is read by CheckRestrictions itself.
+            int missing = 0;
+            for (int i = 0; i < _groups.Count; i++) if (_groups[i].Price <= 0) missing++;
+            if (missing > 0) { UpdateStatus(window); return; }
+
             MethodInfo checkRestrictions = typeof(AddOfferWindow).GetMethod("CheckRestrictions", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
             RagfairNewOfferContext context = GetField<RagfairNewOfferContext>(window, "_offerContext");
             Item originalSelected = context != null ? context.SelectedItem : null;
@@ -591,9 +779,8 @@ namespace RagfairMultiCurrency.Patches
                     {
                         PropertyInfo errorProperty = result.GetType().GetProperty("Error");
                         object error = errorProperty != null ? errorProperty.GetValue(result, null) : null;
-                        _submitMessage = "\u7B2C " + (i + 1) + " \u7EC4\u4E0D\u53EF\u4E0A\u67B6\uFF1A" + (error == null ? "restriction failed" : error.ToString());
-                        Log("check restrictions failed for kind " + (i + 1) + ": " + _submitMessage);
-                        UpdateStatus(window);
+                        Notice("\u7B2C " + (i + 1) + " \u7C7B\u4E0D\u53EF\u4E0A\u67B6\uFF1A" + (error == null ? "restriction failed" : error.ToString()));
+                        Log("check restrictions failed for kind " + (i + 1) + ": " + (error == null ? "unknown" : error.ToString()));
                         return;
                     }
                 }
@@ -608,8 +795,7 @@ namespace RagfairMultiCurrency.Patches
                 string tpl = CurrencyTemplateId(window, entry.Currency);
                 if (string.IsNullOrEmpty(tpl))
                 {
-                    _submitMessage = "\u627E\u4E0D\u5230 " + entry.Currency + " \u7684\u8D27\u5E01\u6A21\u677F\uFF0C\u672A\u63D0\u4EA4\u3002";
-                    UpdateStatus(window);
+                    Notice("\u627E\u4E0D\u5230 " + entry.Currency + " \u7684\u8D27\u5E01\u6A21\u677F\uFF0C\u672A\u63D0\u4EA4\u3002");
                     return;
                 }
 
@@ -636,18 +822,17 @@ namespace RagfairMultiCurrency.Patches
                         + " items=" + string.Join(",", payloads[i].ItemIds)
                         + " reqTpl=" + payloads[i].Requirements[0]._tpl);
                 }
-                _submitMessage = "\u5E72\u8DD1\uFF1A\u5DF2\u6821\u9A8C " + payloads.Count + " \u5F20\u8BA1\u5212\u62A5\u4EF7\u5355\uFF0C\u672C\u6B21\u6CA1\u6709\u53D1\u9001\u4EFB\u4F55\u5356\u5355\u3002";
-                UpdateStatus(window);
                 Log("DRY-RUN grouped submit blocked; nothing sent. offers=" + payloads.Count);
+                _notice = "\u5E72\u8DD1\uFF1A\u5DF2\u6821\u9A8C " + payloads.Count + " \u5F20\u8BA1\u5212\u62A5\u4EF7\u5355\uFF0C\u672C\u6B21\u6CA1\u6709\u53D1\u9001\u4EFB\u4F55\u5356\u5355\u3002";
+                _noticeUntil = Time.unscaledTime + 15f;
+                UpdateStatus(window);
                 return;
             }
 
-            RagFair ragfair = GetField<RagFair>(window, "_ragfair");
             InventoryController controller = GetField<InventoryController>(window, "_inventoryController");
             if (ragfair == null || controller == null)
             {
-                _submitMessage = "\u627E\u4E0D\u5230\u62A5\u4EF7\u670D\u52A1\u6216\u5E93\u5B58\u63A7\u5236\u5668\uFF0C\u672A\u63D0\u4EA4\u3002";
-                UpdateStatus(window);
+                Notice("\u627E\u4E0D\u5230\u62A5\u4EF7\u670D\u52A1\u6216\u5E93\u5B58\u63A7\u5236\u5668\uFF0C\u672A\u63D0\u4EA4\u3002");
                 return;
             }
 
@@ -688,6 +873,5 @@ namespace RagfairMultiCurrency.Patches
             }
             catch (Exception ex) { LogError("grouped offer callback failed: " + ex); }
         }
-
     }
 }

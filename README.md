@@ -2,10 +2,10 @@
 
 跳蚤市场「新增报价」窗口的多货币参考价模组：把市场**最低 / 平均 / 最高**价按 **卢布、美元、欧元**三行并排显示在报价输入框左侧，点一下就填进对应货币的报价框。
 
-- 游戏：SPT 4.1.6
+- 游戏：SPT 4.1.7（Fika 2.4.7 本机验收；兼容 4.1.6）
 - 环境：BepInEx 5.4.23.5 + Harmony 2.9.0，net472
 - 类型：**纯客户端 UI 模组**，不碰交易事务，Fika 联机无同步影响
-- 状态：v0.7.0（悬停高亮、分组侧栏已实机验证；拆单提交为干跑验证，首次真实提交由主人自己确认）
+- 状态：v0.8.0（悬停高亮、费用下方主从待上架卡已实机验证；在售额度整批硬闸实机验证；拆单提交为干跑验证，首次真实提交由主人自己确认）
 
 ## 效果
 
@@ -26,8 +26,8 @@
 - 三列参考价占左侧 60%，带「最低 / 平均 / 最高 / 报价」表头
 - **点击任意价格**：先清空另外两种货币的报价，再把该数值填入对应货币的输入框
 - **悬停任意价格数字**：套用原版「提交报价单」按钮的自带高亮（同一套 `DefaultUIButtonAnimation`：白底淡入、文字转黑），移出自动恢复
-- **选了 2 种以上不同种类**：窗口右侧出现「待上架 · 分组报价」侧栏 —— 每类一行，自己选 ₽ / $ / € 并填每件单价；点「提交报价单」按类拆成多张独立报价单（一张单仍只含一种物品、一种货币）
-- 拖动窗口时整块跟着走（分组侧栏也挂在同一窗口内一起走）
+- **选了 2 种以上不同种类**：在「费用」下方出现只读「待上架」区，同 `Item.Compare` 的同类物品合成一格（缩略图 + 名称 + ×数量）；点中某格，上方「报价」整块切换为该类的物品预览、参考价与三行货币输入，各类币种和单价分别记住；点「提交报价单」按类拆成多张独立报价单（一张单仍只含一种物品、一种货币）
+- **在售额度整批硬闸**：顶部实时显示 `在售 x / 上限 y · 还能上 z 类`；选中类别数超过 `MaxOffersCount - MyOffersCount` 时，一张都不发（按钮置灰，提示要取消几类）
 
 ## 安装
 
@@ -79,7 +79,7 @@ powershell -ExecutionPolicy Bypass -File tools\PublishRelease.ps1 -Version 0.4.6
 | `Display.EurColor` | #5B8DEF | 欧元颜色 |
 | `Display.HideVanillaPrices` | true | 隐藏原版参考价与「要求」标题 |
 | `Display.PriceHoverHighlight` | true | 悬停可点价格数字时复用原版按钮高亮；关掉回到普通价格文字 |
-| `General.GroupedQuotes` | true | 选 2 类以上时显示「待上架 · 分组报价」侧栏并允许分组拆单；关掉回落原版混类拦截 |
+| `General.GroupedQuotes` | true | 选 2 类以上时在「费用」下方显示待上架只读卡（主从视图）并允许分组拆单；关掉回落原版混类拦截 |
 | `Layout.FontSize` | 14 | 参考价字号（14 = 与原版一致） |
 | `Layout.LineSpacing` | 1.0 | 行距倍率 |
 | `Debug.DumpLayout` | false | 重新 dump 面板层级（改布局时才开） |
@@ -122,27 +122,26 @@ RequirementView.SetValue(string s)
 - 开关：`Display.PriceHoverHighlight`（默认 true，F12 可改；关掉时卸下高亮组件并恢复普通文字色）。
 - 验证：实机上光标停在 HL 上，整格变原生白底、黑色「18,741 ₽」清晰可见；移开恢复，点击填价逻辑不变。
 
-### 按种类分组的「待上架」侧栏 + 一键拆单（v0.7.0）
+### 「待上架」主从视图 + 一键拆单 + 在售额度硬闸（v0.8.0）
 
-选中 2 种以上不同种类（`Item.Compare` 判定）后，`AddOfferWindow` 右侧出现 `RMC_PendingGroupsPanel`：
+选中 2 种以上不同种类（`Item.Compare` 判定）后，在「费用」下方、「提交报价单」上方插入 `RMC_PendingGroupsPanel`：
 
 ```
-待上架 · 分组报价
-KAC RIS        ×2   [₽][$][€]   [ 12345 ]   ← 每行：种类 ×数量、货币三选一、每件单价
-SCAR 准星      ×2   [₽][$][€]   [  2123 ]
+在售 0/7 · 还能上 7 类 · 待上架 4 类/4 件 · 还差 4 类未填单价
+┌ [图] KAC RIS ×1 ┐ ┌ [图] SCAR准星 ×1 ┐ ┌ [图] AXMC短 ×1 ┐   ← 只读小卡，每类一格
+└ [图] …（第 4 类在块内滚动） …
 ```
 
-- 分组：按 `Item.Compare` 把所有 `SelectedItems` 分堆（同型号同组装才算同一类），数量 = 该组所有物品 `StackObjectsCount` 之和；
-- 每行独立保存 `Currency`（₽ 默认；点三个币种文字之一切换）和 `Price`（TMP 输入框，1~100,000,000，0/空 = 未填）；三类互不影响；
-- 所有组都填了价，「提交报价单」才可点（`DefaultUIButton.Interactable` 由侧栏统一接管）；
-- 点击后由 `AddOfferWindow.AddOffer` 的 Harmony Prefix 接管：
-  沿用原版 `CheckRestrictions`，每组构造一个 `BarterTemplate{_tpl=所选货币模板, count=单价, onlyFunctional=false}`，
-  再调用**原版** `RagFair.AddOffer(false, 该组物品 Id 数组, 该组 requirement[], callback)`。回调沿用原版
-  `ItemAddress.RaiseRemoveEvent(item, CommandStatus, controller)` 的 0/2/1 序列后收尾关窗。
-- **原版一张单 = 一种物品 + 一种货币 + 一个单价**；所以你说的 A($) ×2、B(€) ×2、C(₽) ×3 是点一次「提交报价单」拆成 3 张独立报价单，手续费/到期时间按 3 张分别算，不是一张混币单。
-- 混类批量模式固定 `sellInOnePiece=false`（每件单价），原版「作为整体交易」开关只在单一类别/原版路径生效；批量提交也不弹原版低价/高价二次确认，填多少就按多少提，请自己核对。干跑/真提交共用完全相同的校验与 payload 构造，唯一区别是 `Debug.DryRunGroupedSubmit` 为 true 时只写日志、直接 return，不调用 `RagFair.AddOffer`。
-- 干跑验证记录：自动选 4 类后分别设 RUB/USD/EUR 三种币与 1123/2123/3123/4123，日志打印 4 条 `DRY-RUN grouped offer`，`RagfairAddOffer` 文本出现 0 次、异常 0；侧栏显示 4 行、摘要「4 类 / 4 件 · 提交后拆成 4 张独立报价单」。
-- 回退：`General.GroupedQuotes=false` 即不显示侧栏、不接管提交，回到原版混类会被 `IsAllSelectedItemSame` 拒绝的情况；`Debug.DryRunGroupedSubmit=true` 只用于测试。
+- **红框 = 待上架清单**：每类按 `Item.Compare` 合并一格（同型号同组装才算同类），数量 = 该组 `StackObjectsCount` 之和 `×N`；格上只有缩略图（复用原版 ItemView 的 sprite）、名称、数量。3 列排，一屏只显一行 58 高卡片，更多类在块内用滚轮滚，不顶走提交按钮。
+- **绿框 = 当前选中类别的原版报价区**：点任意一格 → `_active` 切到该类，原版「报价」整块（物品预览/名称、最低/平均/最高参考价、三行 `₽/$/€` RequirementView）跟着换成该类的信息。当前格金边/金色底高亮；每类的 `Currency`、`Price` 独立保存，切走再切回不丢；同一时刻只编辑一格。
+- **实现要点（踩过的坑）**：原版 `ItemSelectionChanged(item,true)` 的前半段拿参数 `item` 比较刷新预览，但结尾把 `_selectedItem` 赋成 `_offerContext.SelectedItem`（不是参数）。切类时必须先 `context.SelectedItem = 该类代表物品` 并把 `_selectedItem` 置空强制它走刷新分支，再 `SetPrices()`；否则同模板时原版会跳过标签刷新，出现「金卡 KAC RIS、绿框还是 AXMC」的错配。另 `_selectedCountLabel` 会被原版按全选件数更新，本模组每帧把它改回当前类 ×数量。
+- **在售额度（v0.8.0 新查清）**：`MaxOffersCount = GetMaxOffersCount(MyRating)`，按 rating 区间 + 特殊版 `countForSpecialEditions` 选；本机当前 `rating=55.32`（Unheard，30~60 档）是 **7**（普通版同档 6；评级变档会变 8、9…，**不能写死 7**）。`MyOffersCount = _myOffers.Count` 数的是**报价单张数**，不是件数；一类一单 = 占 1 个额度。
+- **原版只在入口拦**：`RagfairScreen.UpdateAddOfferButton` 在 `MyOffersCount >= MaxOffersCount` 时禁用「＋新报价单」并挂 `Reached maximum amount of offers` tooltip；`AddOfferWindow.AddOffer` 自身不查，SPT 4.1.7 的 `RagfairController.AddPlayerOffer` 也只验物品/requirements（`MaxActiveOfferCount` 只有数据模型引用）。**所以批量拆单不能指望原版兜底，必须模组自己守。**
+- **整批硬闸（已实机验证）**：`remaining = max(0, MaxOffersCount - MyOffersCount)`；组数 ≤ remaining 才可提交；组数 > remaining → **一张都不发**，顶部提示如 `在售 0/7 · 还能上 7 类 · 已选 8 类，超出 1 类：请取消 1 类或等空位`，`_addOfferButton.Interactable=false`；`AddOfferPrefix` 里还会再算一次（即使绕过按钮、直接调用 AddOffer 也不发）。额度每帧刷新，旧单卖掉/到期后会实时变。
+- **拆单**：沿用 v0.7 的路径——每组先 `CheckRestrictions`，再一个 `BarterTemplate{_tpl=所选货币模板, count=单价, onlyFunctional=false}`，调用原版 `RagFair.AddOffer(false, 该组物品 Id[], requirement[], callback)`，回调走 0/2/1 的 `ItemAddress.RaiseRemoveEvent`。原版一张单 = 一种物品 + 一种货币 + 一个单价，因此一组一张独立报价单。
+- 混类批量固定 `sellInOnePiece=false`（每件单价），原版「作为整体交易」开关只在单类原版路径生效；批量提交不弹原版低价/高价二次确认，填多少就按多少提，请自己核对。干跑/真提交共用相同校验与 payload，只有 `Debug.DryRunGroupedSubmit=true` 时只写日志、直接 return，不调 `RagFair.AddOffer`。
+- **v0.8.0 干跑验收（2026-12-25，SPT 4.1.7）**：4 类分别填 USD 111 / USD 37 / EUR 222 / RUB 333 → `submitInteractable=True`、4 条 `DRY-RUN grouped offer`；加选到 8 类 → 出现上面的超出 1 类提示、`submitInteractable=False`，硬调 AddOffer 被 `blocked by active offer quota` 拦下且无新增 DRY-RUN；`RagfairAddOffer` 日志 0 次、`MyOffersCount` 始终 0，**没有真实发单**。
+- 回退：`General.GroupedQuotes=false` 即不显示待上架区、不接管提交，回到原版混类被 `IsAllSelectedItemSame` 拒绝的情况；`Debug.DryRunGroupedSubmit=true` 只用于测试。
 
 ### ### 「自动选择同类物品」为什么勾了不生效（v0.5.0 修）
 
@@ -280,6 +279,7 @@ AddOfferWindow        rect=1920x1080  全屏拉伸容器（不能用来定位）
 | v0.5.0 | 「自动选择同类物品」勾选即生效，无需重开窗口；取消勾选收缩到最后点击的物品 |
 | v0.6.0 | 可同时勾选多个不同种类；点「自动选择同类物品」后逐个种类展开同类，取消勾选恢复手点种子 |
 | v0.7.0 | 价格数字套用原版按钮悬停高亮；多类选中显示「待上架」分组侧栏，逐类选货币/单价，一次点击按类拆成独立报价单（干跑验证） |
+| v0.8.0 | 待上架改为「费用」下方红框小卡（同类型一格）+ 点卡切换上方绿框报价区；加整批在售额度硬闸（数报价单，不写死 7；超额一张不发）；只读卡每类一段独立币种/单价记忆（干跑与额度验证） |
 
 ## 已知限制
 
