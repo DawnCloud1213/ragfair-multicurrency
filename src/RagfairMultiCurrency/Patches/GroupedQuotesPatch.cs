@@ -127,6 +127,8 @@ namespace RagfairMultiCurrency.Patches
             try
             {
                 if (!_shown || !ReferenceEquals(__instance, _window)) return;
+                if (MultiCurrencyPlugin.Enabled.Value && MultiCurrencyPlugin.CompactQuoteArea.Value) TryCompactQuoteArea(__instance);
+                else TryRestoreQuoteArea(__instance);
                 if (!MultiCurrencyPlugin.Enabled.Value || !MultiCurrencyPlugin.GroupedQuotes.Value)
                 {
                     if (_panelRoot != null) DestroyPanel();
@@ -446,6 +448,143 @@ namespace RagfairMultiCurrency.Patches
             if (inner == null) return null;
             return inner.Find("Contents/Right Part/RequirementContainer/RequirementPart");
         }
+
+        // ---------------------------------------------------------------- compact vertical gaps (v0.8.1)
+
+        private static int _compactedWindowId;
+
+        private sealed class CompactGroupSnapshot
+        {
+            public HorizontalOrVerticalLayoutGroup Group;
+            public float Spacing;
+            public int PadTop;
+            public int PadBottom;
+        }
+
+        private static readonly List<CompactGroupSnapshot> _compactSnapshots = new List<CompactGroupSnapshot>();
+
+        /// <summary>
+        /// Shrink only the empty vertical space between the quote-area blocks. The blocks keep
+        /// their own height and scale: this changes LayoutGroup spacing/padding, never a RectTransform
+        /// scale or a control's preferred size. Applied once per window instance.
+        /// </summary>
+        private static void TryCompactQuoteArea(AddOfferWindow window)
+        {
+            if (window == null || !MultiCurrencyPlugin.CompactQuoteArea.Value) return;
+            int id = window.GetInstanceID();
+            if (_compactedWindowId == id) return;
+            _compactedWindowId = id;
+            try
+            {
+                Transform reqPart = FindRequirementPart(window);
+                if (reqPart == null) { LogError("compact: RequirementPart not found"); return; }
+
+                _compactSnapshots.Clear();
+                VerticalLayoutGroup root = reqPart.GetComponent<VerticalLayoutGroup>();
+                RememberCompactValues(root);
+                HorizontalOrVerticalLayoutGroup[] groups = reqPart.GetComponentsInChildren<HorizontalOrVerticalLayoutGroup>(true);
+                for (int i = 0; i < groups.Length; i++) RememberCompactValues(groups[i]);
+
+                if (root != null)
+                {
+                    float oldSpacing = root.spacing;
+                    float wanted = Mathf.Min(oldSpacing, MultiCurrencyPlugin.CompactQuoteGap.Value);
+                    root.spacing = wanted;
+                    RectOffset p = root.padding;
+                    int oldTop = p.top, oldBottom = p.bottom;
+                    p.top = Mathf.Min(oldTop, 2);
+                    p.bottom = Mathf.Min(oldBottom, 2);
+                    Log("compact root: spacing " + oldSpacing.ToString("0.##") + " -> " + wanted.ToString("0.##")
+                        + "; padding top/bottom " + oldTop + "/" + oldBottom + " -> " + p.top + "/" + p.bottom);
+                }
+
+                for (int i = 0; i < groups.Length; i++)
+                {
+                    HorizontalOrVerticalLayoutGroup g = groups[i];
+                    if (g == null || ReferenceEquals(g, root)) continue;
+                    VerticalLayoutGroup vlg = g as VerticalLayoutGroup;
+                    if (vlg != null && vlg.spacing > 2f)
+                    {
+                        float old = vlg.spacing;
+                        vlg.spacing = 2f;
+                        Log("compact child VLG '" + vlg.name + "': spacing " + old.ToString("0.##") + " -> 2");
+                    }
+                    RectOffset p2 = g.padding;
+                    if (p2.top > 2 || p2.bottom > 2)
+                    {
+                        int oTop = p2.top, oBottom = p2.bottom;
+                        p2.top = Mathf.Min(oTop, 2);
+                        p2.bottom = Mathf.Min(oBottom, 2);
+                        Log("compact child H/VLG '" + g.name + "': padding top/bottom " + oTop + "/" + oBottom + " -> " + p2.top + "/" + p2.bottom);
+                    }
+                }
+
+                if (MultiCurrencyPlugin.DumpLayout.Value) LogQuoteAreaMetrics(reqPart, 0);
+                LayoutRebuilder.ForceRebuildLayoutImmediate(reqPart as RectTransform);
+            }
+            catch (Exception ex) { LogError("compact quote area failed: " + ex); }
+        }
+
+        private static void RememberCompactValues(HorizontalOrVerticalLayoutGroup g)
+        {
+            if (g == null) return;
+            for (int i = 0; i < _compactSnapshots.Count; i++)
+                if (ReferenceEquals(_compactSnapshots[i].Group, g)) return;
+            _compactSnapshots.Add(new CompactGroupSnapshot
+            {
+                Group = g,
+                Spacing = g.spacing,
+                PadTop = g.padding.top,
+                PadBottom = g.padding.bottom
+            });
+        }
+
+        /// <summary>Restore the exact spacing/padding captured before the first compaction.</summary>
+        private static bool TryRestoreQuoteArea(AddOfferWindow window)
+        {
+            if (window == null || _compactedWindowId != window.GetInstanceID() || _compactSnapshots.Count == 0) return false;
+            try
+            {
+                for (int i = 0; i < _compactSnapshots.Count; i++)
+                {
+                    CompactGroupSnapshot s = _compactSnapshots[i];
+                    if (s.Group == null) continue;
+                    s.Group.spacing = s.Spacing;
+                    s.Group.padding.top = s.PadTop;
+                    s.Group.padding.bottom = s.PadBottom;
+                }
+                _compactSnapshots.Clear();
+                _compactedWindowId = 0;
+                Transform reqPart = FindRequirementPart(window);
+                if (reqPart != null) LayoutRebuilder.ForceRebuildLayoutImmediate(reqPart as RectTransform);
+                Log("compact restored: CompactQuoteArea is off");
+                return true;
+            }
+            catch (Exception ex) { LogError("restore quote area failed: " + ex); return false; }
+        }
+
+        private static void LogQuoteAreaMetrics(Transform t, int depth)
+        {
+            if (t == null || depth > 4) return;
+            string s = string.Empty;
+            RectTransform r = t as RectTransform;
+            if (r != null) s += " rectH=" + r.rect.height.ToString("0.##");
+            VerticalLayoutGroup v = t.GetComponent<VerticalLayoutGroup>();
+            if (v != null)
+                s += " VLG[spacing=" + v.spacing.ToString("0.##") + " padT/B=" + v.padding.top + "/" + v.padding.bottom +
+                     " childControlH=" + v.childControlHeight + " childForceH=" + v.childForceExpandHeight + "]";
+            HorizontalLayoutGroup h = t.GetComponent<HorizontalLayoutGroup>();
+            if (h != null)
+                s += " HLG[spacing=" + h.spacing.ToString("0.##") + " padT/B=" + h.padding.top + "/" + h.padding.bottom + "]";
+            LayoutElement le = t.GetComponent<LayoutElement>();
+            if (le != null)
+                s += " LE[minH=" + le.minHeight.ToString("0.##") + " prefH=" + le.preferredHeight.ToString("0.##") +
+                     " flexH=" + le.flexibleHeight.ToString("0.##") + " ignore=" + le.ignoreLayout + "]";
+            if (s.Length > 0)
+                Log("metric " + new string(' ', depth * 2) + t.name + ":" + s);
+            for (int i = 0; i < t.childCount; i++) LogQuoteAreaMetrics(t.GetChild(i), depth + 1);
+        }
+
 
         private static void RebuildPanel(AddOfferWindow window)
         {

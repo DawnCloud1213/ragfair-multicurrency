@@ -5,7 +5,7 @@
 - 游戏：SPT 4.1.7（Fika 2.4.7 本机验收；兼容 4.1.6）
 - 环境：BepInEx 5.4.23.5 + Harmony 2.9.0，net472
 - 类型：**纯客户端 UI 模组**，不碰交易事务，Fika 联机无同步影响
-- 状态：v0.8.0（悬停高亮、费用下方主从待上架卡已实机验证；在售额度整批硬闸实机验证；拆单提交为干跑验证，首次真实提交由主人自己确认）
+- 状态：v0.8.1（v0.8.0 的悬停高亮、主从待上架卡、在售额度硬闸均已实机验证；v0.8.1 只收紧报价区的垂直空隙，不改控件尺寸和字号，已实机验证；拆单提交仍为干跑验证，首次真实提交由主人自己确认）
 
 ## 效果
 
@@ -82,6 +82,8 @@ powershell -ExecutionPolicy Bypass -File tools\PublishRelease.ps1 -Version 0.4.6
 | `General.GroupedQuotes` | true | 选 2 类以上时在「费用」下方显示待上架只读卡（主从视图）并允许分组拆单；关掉回落原版混类拦截 |
 | `Layout.FontSize` | 14 | 参考价字号（14 = 与原版一致） |
 | `Layout.LineSpacing` | 1.0 | 行距倍率 |
+| `Layout.CompactQuoteArea` | true | 收紧报价区各块之间的垂直空隙（只改 LayoutGroup 的 spacing/上下 padding，不缩放控件）；F12 关掉会还原原间距 |
+| `Layout.CompactQuoteGap` | 8 | 开启 CompactQuoteArea 时的区块间距（原版为 20）；改后需重开报价窗口 |
 | `Debug.DumpLayout` | false | 重新 dump 面板层级（改布局时才开） |
 | `Debug.LogPrices` | true | 每次取价写日志 |
 | `Debug.DryRunGroupedSubmit` | false | 只测试用：true 时分组提交只写「DRY-RUN」日志、**不发任何报价单**；正常玩请保持 false |
@@ -142,6 +144,24 @@ RequirementView.SetValue(string s)
 - 混类批量固定 `sellInOnePiece=false`（每件单价），原版「作为整体交易」开关只在单类原版路径生效；批量提交不弹原版低价/高价二次确认，填多少就按多少提，请自己核对。干跑/真提交共用相同校验与 payload，只有 `Debug.DryRunGroupedSubmit=true` 时只写日志、直接 return，不调 `RagFair.AddOffer`。
 - **v0.8.0 干跑验收（2026-12-25，SPT 4.1.7）**：4 类分别填 USD 111 / USD 37 / EUR 222 / RUB 333 → `submitInteractable=True`、4 条 `DRY-RUN grouped offer`；加选到 8 类 → 出现上面的超出 1 类提示、`submitInteractable=False`，硬调 AddOffer 被 `blocked by active offer quota` 拦下且无新增 DRY-RUN；`RagfairAddOffer` 日志 0 次、`MyOffersCount` 始终 0，**没有真实发单**。
 - 回退：`General.GroupedQuotes=false` 即不显示待上架区、不接管提交，回到原版混类被 `IsAllSelectedItemSame` 拒绝的情况；`Debug.DryRunGroupedSubmit=true` 只用于测试。
+
+### 报价区垂直空隙收紧（v0.8.1）
+
+v0.8.0 的待上架卡把「费用」下方塞满了，红框里的报价区仍保留原版的大空隙。v0.8.1 在 `AddOfferWindow` 上只收紧 `VerticalLayoutGroup` 的 spacing 与上下 padding——**不改 RectTransform 的 scale、控件 preferred size、字号或文字内容**，更不会把预览或整块画面压扁。
+
+| 位置 | 原值 | v0.8.1 |
+|---|---:|---:|
+| `RequirementPart` 块间 spacing | 20 | 8（`Layout.CompactQuoteGap`） |
+| `RequirementPart` padding 下边 | 23 | 2（上边 0 不变） |
+| `ItemName`（Labels 内）VG spacing | 5 | 2 |
+| `RequirementsPanel` spacing / 下 padding | 4 / 8 | 2 / 2 |
+| `ExpirationPanel` spacing / 上下 padding | 5 / 8 | 2 / 2 |
+| `ResultPanel` spacing | 20 | 2 |
+| `PlaceOfferButton` 上下 padding | 8 | 2 |
+
+- 注入点是 `GroupedQuotesPatch.UpdatePostfix` 里每帧调用 `TryCompactQuoteArea`（每个窗口实例只做一次）；`CompactQuoteArea=false` 或 `General.Enabled=false` 时 `TryRestoreQuoteArea` 把原值还回去并立刻 `ForceRebuildLayoutImmediate`。
+- **v0.8.1 实机验证（2026-12-25，SPT 4.1.7）**：开窗时日志 `compact root: spacing 20 -> 8; padding top/bottom 0/23 -> 0/2`，随后 `ItemSelectionChanged` 依次到 `pending panel rebuilt: groups=2/3/4`；4 组时（KAC RIS、SIG可折叠准星、M10 .338LM、AXMC短）第一行 3 张卡 + 第 4 张在第二行露头，状态行/提交按钮/价格表都在，字号和文字没被裁、没有重叠。全程只选物和填价验证布局，**没有提交任何报价单**。
+- `CompactQuoteGap` 可在 F12 改（0~20，原版 20）；改后重开报价窗口生效。关掉 `CompactQuoteArea` 会还原原间距（F12 立即生效、无需重启）。
 
 ### ### 「自动选择同类物品」为什么勾了不生效（v0.5.0 修）
 
@@ -280,6 +300,7 @@ AddOfferWindow        rect=1920x1080  全屏拉伸容器（不能用来定位）
 | v0.6.0 | 可同时勾选多个不同种类；点「自动选择同类物品」后逐个种类展开同类，取消勾选恢复手点种子 |
 | v0.7.0 | 价格数字套用原版按钮悬停高亮；多类选中显示「待上架」分组侧栏，逐类选货币/单价，一次点击按类拆成独立报价单（干跑验证） |
 | v0.8.0 | 待上架改为「费用」下方红框小卡（同类型一格）+ 点卡切换上方绿框报价区；加整批在售额度硬闸（数报价单，不写死 7；超额一张不发）；只读卡每类一段独立币种/单价记忆（干跑与额度验证） |
+| v0.8.1 | 报价区垂直空隙收紧：根 spacing 20→8、下 padding 23→2，嵌套 VLG spacing/padding 同步收紧（只改间距，不缩放控件）；新增 `Layout.CompactQuoteArea` / `CompactQuoteGap`，关掉还原原值；4 组待上架实机验证 |
 
 ## 已知限制
 

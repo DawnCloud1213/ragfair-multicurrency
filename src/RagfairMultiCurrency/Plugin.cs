@@ -13,7 +13,7 @@ namespace RagfairMultiCurrency
     {
         public const string PluginGuid = "com.dawncloud.ragfairmulticurrency";
         public const string PluginName = "Ragfair Multi Currency Prices";
-        public const string PluginVersion = "0.8.0";
+        public const string PluginVersion = "0.8.1";
 
         internal static MultiCurrencyPlugin Instance;
         internal static ManualLogSource Log;
@@ -32,6 +32,8 @@ namespace RagfairMultiCurrency
         internal static ConfigEntry<bool> HideVanillaPrices;
         internal static ConfigEntry<float> FontSize;
         internal static ConfigEntry<float> LineSpacing;
+        internal static ConfigEntry<bool> CompactQuoteArea;
+        internal static ConfigEntry<float> CompactQuoteGap;
         internal static ConfigEntry<bool> DumpLayout;
         internal static ConfigEntry<bool> LogPrices;
         internal static ConfigEntry<bool> InstantAutoSelectSimilar;
@@ -99,6 +101,14 @@ namespace RagfairMultiCurrency
                 new ConfigDescription(
                     "Line spacing multiplier of the extra price block.",
                     new AcceptableValueRange<float>(0.5f, 3f)));
+
+            CompactQuoteArea = Config.Bind("Layout", "CompactQuoteArea", true,
+                "Tighten the quote area by shrinking only the gaps between its blocks (preview, price table, expiration, overall-trade, fee). The elements themselves keep their size - nothing is scaled or squashed.");
+
+            CompactQuoteGap = Config.Bind("Layout", "CompactQuoteGap", 8f,
+                new ConfigDescription(
+                    "Vertical gap between the quote-area blocks when CompactQuoteArea is on. The vanilla gap is 20.",
+                    new AcceptableValueRange<float>(0f, 20f)));
 
             DumpLayout = Config.Bind("Debug", "DumpLayout", false,
                 "Write the market price panel hierarchy (names, rects, texts) to the BepInEx log once per session. The layout is already captured; turn this on only when the anchor needs re-tuning.");
