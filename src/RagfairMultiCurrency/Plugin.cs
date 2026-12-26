@@ -13,7 +13,7 @@ namespace RagfairMultiCurrency
     {
         public const string PluginGuid = "com.dawncloud.ragfairmulticurrency";
         public const string PluginName = "Ragfair Multi Currency Prices";
-        public const string PluginVersion = "0.8.2";
+        public const string PluginVersion = "0.8.3";
 
         internal static MultiCurrencyPlugin Instance;
         internal static ManualLogSource Log;
@@ -159,20 +159,27 @@ namespace RagfairMultiCurrency
 
         private void PatchGroupedQuotes()
         {
-            MethodInfo show = AccessTools.Method(typeof(AddOfferWindow), "Show");
+            // AccessTools.Method(..., "Show") resolves the inherited parameterless base Window<TContext>.Show(),
+            // not the 7-arg AddOfferWindow.Show overload the offer flow actually calls. Pick the declared one.
+            MethodInfo show = null;
+            foreach (MethodInfo candidate in typeof(AddOfferWindow).GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                if (candidate.Name == "Show" && candidate.GetParameters().Length == 7) { show = candidate; break; }
+            }
             MethodInfo update = AccessTools.Method(typeof(AddOfferWindow), "Update");
             MethodInfo close = AccessTools.Method(typeof(AddOfferWindow), "Close");
             MethodInfo addOffer = AccessTools.Method(typeof(AddOfferWindow), "AddOffer");
+            MethodInfo showPrefix = typeof(Patches.GroupedQuotesPatch).GetMethod("ShowPrefix", BindingFlags.Static | BindingFlags.NonPublic);
             MethodInfo showPostfix = typeof(Patches.GroupedQuotesPatch).GetMethod("ShowPostfix", BindingFlags.Static | BindingFlags.NonPublic);
             MethodInfo updatePostfix = typeof(Patches.GroupedQuotesPatch).GetMethod("UpdatePostfix", BindingFlags.Static | BindingFlags.NonPublic);
             MethodInfo closePrefix = typeof(Patches.GroupedQuotesPatch).GetMethod("ClosePrefix", BindingFlags.Static | BindingFlags.NonPublic);
             MethodInfo addPrefix = typeof(Patches.GroupedQuotesPatch).GetMethod("AddOfferPrefix", BindingFlags.Static | BindingFlags.NonPublic);
-            if (show == null || update == null || close == null || addOffer == null || showPostfix == null || updatePostfix == null || closePrefix == null || addPrefix == null)
+            if (show == null || update == null || close == null || addOffer == null || showPrefix == null || showPostfix == null || updatePostfix == null || closePrefix == null || addPrefix == null)
             {
                 Logger.LogError("[RMC] GroupedQuotesPatch hooks not found. Grouped quotes feature skipped.");
                 return;
             }
-            _harmony.Patch(show, null, new HarmonyMethod(showPostfix));
+            _harmony.Patch(show, new HarmonyMethod(showPrefix), new HarmonyMethod(showPostfix));
             _harmony.Patch(update, null, new HarmonyMethod(updatePostfix));
             _harmony.Patch(close, new HarmonyMethod(closePrefix));
             _harmony.Patch(addOffer, new HarmonyMethod(addPrefix));

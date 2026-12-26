@@ -73,6 +73,9 @@ namespace RagfairMultiCurrency.Patches
         private static bool _loadingGroup;
         private static string _notice = string.Empty;
         private static float _noticeUntil;
+        private static List<Item> _carrySelected;
+        private static bool _carryPending;
+        private static bool _skipNextSync;
 
         private static void Log(string text)
         {
@@ -93,14 +96,104 @@ namespace RagfairMultiCurrency.Patches
 
         // ---------------------------------------------------------------- Harmony hooks
 
+        /// <summary>
+        /// Opening a container from the item context menu re-enters ItemUiContext.ShowAddOfferWindow
+        /// -> AddOfferWindow.Show(...), which builds a brand-new RagfairNewOfferContext and clears
+        /// the native selection.  A re-show of an already armed window must not throw away the
+        /// pending groups: snapshot them here, before Show replaces the context.
+        /// </summary>
+        private static void ShowPrefix(AddOfferWindow __instance, Item itemToSelect)
+        {
+            try
+            {
+                bool sameWindow = ReferenceEquals(__instance, _window);
+                bool reentry = sameWindow && itemToSelect != null;
+
+                if (reentry)
+                {
+                    if (_carrySelected == null && _shown)
+                    {
+                        RagfairNewOfferContext context = GetField<RagfairNewOfferContext>(__instance, "_offerContext");
+                        if (context != null)
+                        {
+                            List<Item> items = new List<Item>();
+                            foreach (Item item in context.SelectedItems)
+                            {
+                                if (item != null) items.Add(item);
+                            }
+                            if (items.Count > 0)
+                            {
+                                SyncActiveState(__instance);
+                                _carrySelected = items;
+                                _carryPending = true;
+                            }
+                        }
+                    }
+                    if (_carrySelected != null && _carrySelected.Count > 0)
+                    {
+                        _carryPending = true;
+                        Log("show re-entry: itemToSelect=" + (itemToSelect == null ? "<null>" : itemToSelect.TemplateId.ToString())
+                            + " carrying selected=" + _carrySelected.Count + " groups=" + _groups.Count);
+                        return;
+                    }
+                }
+
+                // A fresh offer session: forget anything that belonged to the closed one.
+                _carryPending = false;
+                _carrySelected = null;
+                _skipNextSync = false;
+                Log("show fresh: itemToSelect=" + (itemToSelect == null ? "<null>" : itemToSelect.TemplateId.ToString())
+                    + " sameWindow=" + sameWindow + " shown=" + _shown);
+            }
+            catch (Exception ex) { LogError("show carry snapshot failed: " + ex); }
+        }
+
         private static void ShowPostfix(AddOfferWindow __instance)
         {
             try
             {
+                bool carry = _carryPending && ReferenceEquals(__instance, _window);
+                List<Item> carried = _carrySelected;
+                _carryPending = false;
+                _carrySelected = null;
+
                 _window = __instance;
                 _shown = true;
-                _lastSignature = string.Empty;
                 _notice = string.Empty;
+
+                if (carry && carried != null && carried.Count > 0)
+                {
+                    // Keep the old GroupEntry objects: BuildGroups() reuses them by SameKind()
+                    // and their Currency / Price survive the re-show.
+                    _lastSignature = string.Empty;
+                    _skipNextSync = true;
+
+                    RagfairNewOfferContext context = GetField<RagfairNewOfferContext>(__instance, "_offerContext");
+                    if (context != null)
+                    {
+                        try { context.ClearSelectedList(); }
+                        catch (Exception ex) { LogError("carry clear new selection failed: " + ex); }
+
+                        int restored = 0;
+                        for (int i = 0; i < carried.Count; i++)
+                        {
+                            try
+                            {
+                                context.AddToSelection(carried[i]);
+                                restored++;
+                            }
+                            catch (Exception ex) { LogError("carry add failed: " + ex); }
+                        }
+                        try { context.UpdateTakenSpace(); }
+                        catch (Exception ex) { LogError("carry update taken space failed: " + ex); }
+                        Log("grouped re-show restored selection=" + restored + "/" + carried.Count + " groups=" + _groups.Count);
+                    }
+
+                    if (_panelRoot != null) DestroyPanel();
+                    return;
+                }
+
+                _lastSignature = string.Empty;
                 _active = null;
                 _groups.Clear();
                 DestroyPanel();
@@ -115,10 +208,25 @@ namespace RagfairMultiCurrency.Patches
             {
                 if (!ReferenceEquals(__instance, _window)) return;
                 _shown = false;
-                _lastSignature = string.Empty;
-                _active = null;
-                _groups.Clear();
+                if (_groups.Count == 0) return;
+
+                // Opening a container from the item context menu calls Close() then Show(...) on
+                // this same window. Do NOT wipe the pending groups here: snapshot the selection
+                // and let the following Show decide. A fresh Show (itemToSelect == null) clears.
+                RagfairNewOfferContext context = GetField<RagfairNewOfferContext>(__instance, "_offerContext");
+                if (context == null) return;
+                List<Item> items = new List<Item>();
+                foreach (Item item in context.SelectedItems)
+                {
+                    if (item != null) items.Add(item);
+                }
+                if (items.Count == 0) return;
+
+                SyncActiveState(__instance);
+                _carrySelected = items;
+                _carryPending = true;
                 DestroyPanel();
+                Log("close: deferred groups=" + _groups.Count + " selected=" + items.Count);
             }
             catch (Exception ex) { LogError("grouped close failed: " + ex); }
         }
@@ -175,7 +283,8 @@ namespace RagfairMultiCurrency.Patches
                     return;
                 }
 
-                SyncActiveState(__instance);
+                if (!_skipNextSync) SyncActiveState(__instance);
+                _skipNextSync = false;
                 BuildGroups(selected);
                 if (_active == null || !_groups.Contains(_active)) _active = _groups[0];
 
@@ -784,7 +893,9 @@ namespace RagfairMultiCurrency.Patches
             float rootTop, placeBottom;
             MeasureLocalY(reqRect, root, out rootBottom, out rootTop);
             MeasureLocalY(reqRect, placeRect, out placeBottom, out buttonTop);
-            float wanted = (rootTop - rootBottom) + (buttonTop - rootBottom) - gap;
+            // rootBottom is the panel's bottom edge; buttonTop is the submit button's top edge.
+            // The free space below the panel is (rootBottom - buttonTop), not its negative.
+            float wanted = (rootTop - buttonTop) - gap;
             float minimum = HeaderHeight + RowHeight + ViewportPadding;
             return wanted < minimum ? minimum : wanted;
         }
