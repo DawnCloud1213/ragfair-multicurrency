@@ -5,7 +5,7 @@
 - 游戏：SPT 4.1.7（Fika 2.4.7 本机验收；兼容 4.1.6）
 - 环境：BepInEx 5.4.23.5 + Harmony 2.9.0，net472
 - 类型：**纯客户端 UI 模组**，不碰交易事务，Fika 联机无同步影响
-- 状态：v0.8.3（v0.8.0 的悬停高亮、主从待上架卡、在售额度硬闸与 v0.8.1 的报价区垂直空隙收紧已实机验证；v0.8.2 修复同类多件重复卡、让待上架区自动撑到「提交报价单」上方并护住成功回调的 null 地址——待主人实机复验；拆单提交首次真实提交由主人自己确认）
+- 状态：v0.8.4（v0.8.0–v0.8.3 的悬停高亮、主从待上架卡、在售额度硬闸、报价区收紧、高度自适应、容器选取保持与价格模板守卫已实机验证；v0.8.4 新增待上架卡只读价签、每次 Show 清空旧待上架池、已卖出物品提交防护与 IResult 结果日志——主人 2026-12-26 实机复验无明显问题）
 
 ## 效果
 
@@ -171,6 +171,13 @@ v0.8.0 的待上架卡把「费用」下方塞满了，红框里的报价区仍�
 - **成功回调的 null 防护**：`CompleteGroupedOffer` 原本沿用原版 `item.CurrentAddress.Equals(address)`，成功移除后 `CurrentAddress` 可能是 null → `NullReferenceException`（2026-12-26 真实提交日志里四次）。改为 `now != null && now.Equals(address) ? CommandStatus.Failed : CommandStatus.Succeed`（`CommandStatus.Succeed=1 / Failed=2`），并写一条 `grouped offer callback: item=… status=… currentAddress=…` 日志。
 - **v0.8.2 验收（待主人实机复验）**：部署并重启后，选 3 个同类弹夹 + 另一种类应只出现一张该弹夹 `×3` 卡；待上架面板应撑到「提交报价单」高亮按钮上方、保留下方间隙、不覆盖按钮。
 
+### 待上架价签 + 关窗清旧池（v0.8.4）
+
+- **只读价签**：每张待上架卡在标题右上挂一个 `TextMeshProUGUI`（`GroupEntry.PriceTag`，`RefreshPriceTags()` 在 `UpdateStatus` 和重建面板时刷新）。未填价显示橙色「未标价」，已填价显示绿色「已标价 1,234 ₽」（USD `$`、EUR `€`，取该卡独立记住的币种 + 单价）；不改卡片字号/布局，也不抢点击。
+- **旧待上架池根因**：原 `ShowPrefix` 把「带 itemToSelect 的 Show」都当容器重入 carry——从仓库右键新增报价同样带 itemToSelect，把上次关窗的 7 类整池带回；已卖掉的物品没有 parent，提交便抛 `Trying to get parent of an item that doesn't have a parent` 并「有音效却没提交」。v0.8.4 改为**每次 Show 都是全新报价会话**：`ShowPrefix` 重置 carry，`ShowPostfix` 清 `_groups/_active` 并重建面板，`ClosePrefix` 一并清空；日志 `show fresh: … previous pending groups discarded`。
+- **失效物品防护**：`SubmitGrouped` 开始先扫 `SelectedItems`，`CurrentAddress == null` 的物品 `DeselectItem` 后提示「有 N 件已卖出/移动的物品，已从选择中移除…」并中止本次提交；payload 构建的 `item.Parent` 包了 try/catch，不再炸。另补 `RagFair/CG_AddOffer.method_0(IResult)` 前缀日志 `ragfair addOffer result: succeed=… error=…`——原先用无参回调判定成功并不可靠。
+- **验收（2026-12-26，SPT 4.1.7）**：关窗后同坐标再右键新增报价，旧 2 类待上架池不再回来；价签从橙「未标价」变绿「已标价 726 ₽」→ 换卡后各自显示；提交得到 `succeed=True error=<null>`、无 `grouped submit failed`；主人随后实机复验无明显问题。
+
 ### ### 「自动选择同类物品」为什么勾了不生效（v0.5.0 修）
 
 原版的勾选回调是空壳：
@@ -311,6 +318,7 @@ AddOfferWindow        rect=1920x1080  全屏拉伸容器（不能用来定位）
 | v0.8.1 | 报价区垂直空隙收紧：根 spacing 20→8、下 padding 23→2，嵌套 VLG spacing/padding 同步收紧（只改间距，不缩放控件）；新增 `Layout.CompactQuoteArea` / `CompactQuoteGap`，关掉还原原值；4 组待上架实机验证 |
 | v0.8.2 | 同类多件重复卡修复（`_groups` 每类只留一个引用，数量仍为全部 stack 之和）；待上架面板按实测几何自动撑到「提交报价单」上方（不碰 scale/字号/卡片高）；提交成功回调 CurrentAddress 为 null 时的空引用防护 |
 | v0.8.3 | 修复容器打开清空待上架区：原先误把 `ShowPostfix` 挂在继承的无参 `Window<TContext>.Show()`，打开容器重入时把状态清掉；改为 patch `AddOfferWindow` 声明的 7 参 Show，并仅在全新报价单时清空。修正待上架面板高度公式方向（4 类时可显 2 行）。另修复容器内物品视图被 Kill（关闭容器）时 DeselectItem 误取消刚选的物品，容器内选取不再丢失。价格模板守卫：UpdatePrices 记每个面板最新 templateId，GetMarketPrices 回调包装后丢弃旧模板晚到响应（修复标题/参考价错配） |
+| v0.8.4 | 待上架卡新增只读价签（橙色「未标价」/绿色「已标价 N ₽、$、€」）；每次 Show 都是全新会话——关窗/重开彻底清掉旧待上架池（修掉 carry 语义与已卖物品仍留在池中）；提交前清除 `CurrentAddress == null` 的失效物品并中止、`item.Parent` 异常兜底；补 `RagFair/CG_AddOffer.method_0(IResult)` 成功/错误日志 |
 
 ## 已知限制
 
