@@ -1229,5 +1229,25 @@ namespace RagfairMultiCurrency.Patches
             }
             catch (Exception ex) { LogError("grouped offer callback failed: " + ex); }
         }
+
+        // ---------------------------------------------------------------- container item view cleanup
+
+        private static bool _killingOfferItemView;
+
+        private static void OfferItemViewKillPrefix() { _killingOfferItemView = true; }
+        private static void OfferItemViewKillPostfix() { _killingOfferItemView = false; }
+
+        /// <summary>
+        /// RagfairNewOfferItemView.Kill() unsubscribes and unconditionally calls
+        /// _offerContext.DeselectItem(item). When the container contents window is closed, its
+        /// item views are destroyed and would silently drop items the player just chose from it.
+        /// Skip DeselectItem only while a view Kill is running; normal user deselection still works.
+        /// </summary>
+        private static bool DeselectItemPrefix(RagfairNewOfferContext __instance, Item item)
+        {
+            if (!_killingOfferItemView) return true;
+            Log("kept selected item across view Kill: " + (item == null ? "<null>" : item.Id));
+            return false;
+        }
     }
 }

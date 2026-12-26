@@ -174,7 +174,12 @@ namespace RagfairMultiCurrency
             MethodInfo updatePostfix = typeof(Patches.GroupedQuotesPatch).GetMethod("UpdatePostfix", BindingFlags.Static | BindingFlags.NonPublic);
             MethodInfo closePrefix = typeof(Patches.GroupedQuotesPatch).GetMethod("ClosePrefix", BindingFlags.Static | BindingFlags.NonPublic);
             MethodInfo addPrefix = typeof(Patches.GroupedQuotesPatch).GetMethod("AddOfferPrefix", BindingFlags.Static | BindingFlags.NonPublic);
-            if (show == null || update == null || close == null || addOffer == null || showPrefix == null || showPostfix == null || updatePostfix == null || closePrefix == null || addPrefix == null)
+            MethodInfo killView = AccessTools.Method(typeof(EFT.UI.DragAndDrop.RagfairNewOfferItemView), "Kill");
+            MethodInfo deselectItem = AccessTools.Method(typeof(EFT.UI.RagfairNewOfferContext), "DeselectItem");
+            MethodInfo killPrefix = typeof(Patches.GroupedQuotesPatch).GetMethod("OfferItemViewKillPrefix", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo killPostfix = typeof(Patches.GroupedQuotesPatch).GetMethod("OfferItemViewKillPostfix", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo deselectPrefix = typeof(Patches.GroupedQuotesPatch).GetMethod("DeselectItemPrefix", BindingFlags.Static | BindingFlags.NonPublic);
+            if (show == null || update == null || close == null || addOffer == null || showPrefix == null || showPostfix == null || updatePostfix == null || closePrefix == null || addPrefix == null || killView == null || deselectItem == null || killPrefix == null || killPostfix == null || deselectPrefix == null)
             {
                 Logger.LogError("[RMC] GroupedQuotesPatch hooks not found. Grouped quotes feature skipped.");
                 return;
@@ -183,6 +188,8 @@ namespace RagfairMultiCurrency
             _harmony.Patch(update, null, new HarmonyMethod(updatePostfix));
             _harmony.Patch(close, new HarmonyMethod(closePrefix));
             _harmony.Patch(addOffer, new HarmonyMethod(addPrefix));
+            _harmony.Patch(killView, new HarmonyMethod(killPrefix), new HarmonyMethod(killPostfix));
+            _harmony.Patch(deselectItem, new HarmonyMethod(deselectPrefix));
             Logger.LogInfo("[RMC] Grouped quotes patch installed");
         }
 
