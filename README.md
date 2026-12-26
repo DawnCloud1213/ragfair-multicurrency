@@ -310,7 +310,7 @@ AddOfferWindow        rect=1920x1080  全屏拉伸容器（不能用来定位）
 | v0.8.0 | 待上架改为「费用」下方红框小卡（同类型一格）+ 点卡切换上方绿框报价区；加整批在售额度硬闸（数报价单，不写死 7；超额一张不发）；只读卡每类一段独立币种/单价记忆（干跑与额度验证） |
 | v0.8.1 | 报价区垂直空隙收紧：根 spacing 20→8、下 padding 23→2，嵌套 VLG spacing/padding 同步收紧（只改间距，不缩放控件）；新增 `Layout.CompactQuoteArea` / `CompactQuoteGap`，关掉还原原值；4 组待上架实机验证 |
 | v0.8.2 | 同类多件重复卡修复（`_groups` 每类只留一个引用，数量仍为全部 stack 之和）；待上架面板按实测几何自动撑到「提交报价单」上方（不碰 scale/字号/卡片高）；提交成功回调 CurrentAddress 为 null 时的空引用防护 |
-| v0.8.3 | 修复容器打开清空待上架区：原先误把 `ShowPostfix` 挂在继承的无参 `Window<TContext>.Show()`，打开容器重入时把状态清掉；改为 patch `AddOfferWindow` 声明的 7 参 Show，并仅在全新报价单时清空。修正待上架面板高度公式方向（4 类时可显 2 行）。另修复容器内物品视图被 Kill（关闭容器）时 DeselectItem 误取消刚选的物品，容器内选取不再丢失 |
+| v0.8.3 | 修复容器打开清空待上架区：原先误把 `ShowPostfix` 挂在继承的无参 `Window<TContext>.Show()`，打开容器重入时把状态清掉；改为 patch `AddOfferWindow` 声明的 7 参 Show，并仅在全新报价单时清空。修正待上架面板高度公式方向（4 类时可显 2 行）。另修复容器内物品视图被 Kill（关闭容器）时 DeselectItem 误取消刚选的物品，容器内选取不再丢失。价格模板守卫：UpdatePrices 记每个面板最新 templateId，GetMarketPrices 回调包装后丢弃旧模板晚到响应（修复标题/参考价错配） |
 
 ## 已知限制
 

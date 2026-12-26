@@ -37,6 +37,45 @@ namespace RagfairMultiCurrency.Patches
 
         private static AddOfferWindow _boundWindow;
 
+        // One cache per panel: the last templateId whose price request was started.
+        // CG_UpdatePrices(ItemMarketPrices) carries no templateId, so a slow reply for
+        // an older template would otherwise overwrite the current title's price cells.
+        private static readonly Dictionary<ItemMarketPricesPanel, string> _lastRequestTemplate = new Dictionary<ItemMarketPricesPanel, string>();
+        private static readonly Dictionary<ItemMarketPricesPanel, int> _priceRequestSeq = new Dictionary<ItemMarketPricesPanel, int>();
+
+        private static void UpdatePricesPrefix(ItemMarketPricesPanel __instance, string __0)
+        {
+            if (__instance == null) return;
+            string templateId = __0 ?? string.Empty;
+            _lastRequestTemplate[__instance] = templateId;
+            int seq;
+            _priceRequestSeq.TryGetValue(__instance, out seq);
+            seq++;
+            _priceRequestSeq[__instance] = seq;
+            if (MultiCurrencyPlugin.LogPrices.Value)
+                MultiCurrencyPlugin.Log.LogInfo("[RMC] price request #" + seq + " template=" + templateId);
+        }
+
+        private static void GetMarketPricesPrefix(string __0, ref Action<ItemMarketPrices> __1)
+        {
+            Action<ItemMarketPrices> original = __1;
+            if (original == null) return;
+            ItemMarketPricesPanel panel = original.Target as ItemMarketPricesPanel;
+            if (panel == null) return;
+            string requested = __0 ?? string.Empty;
+            __1 = delegate(ItemMarketPrices result)
+            {
+                string latest;
+                if (_lastRequestTemplate.TryGetValue(panel, out latest) && !string.Equals(latest, requested, StringComparison.Ordinal))
+                {
+                    if (MultiCurrencyPlugin.LogPrices.Value)
+                        MultiCurrencyPlugin.Log.LogInfo("[RMC] dropped stale price response: requested=" + requested + " latest=" + latest);
+                    return;
+                }
+                original(result);
+            };
+        }
+
         private static void Postfix(ItemMarketPricesPanel __instance, ItemMarketPrices result)
         {
             try

@@ -153,6 +153,21 @@ namespace RagfairMultiCurrency
                 }
             }
 
+            MethodInfo updatePrices = AccessTools.Method(typeof(ItemMarketPricesPanel), "UpdatePrices", new Type[] { typeof(string) });
+            MethodInfo getMarketPrices = AccessTools.Method(typeof(RagFair), "GetMarketPrices", new Type[] { typeof(string), typeof(Action<ItemMarketPrices>) });
+            MethodInfo updatePricesPrefix = typeof(Patches.MarketPricesPanelPatch).GetMethod("UpdatePricesPrefix", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo getMarketPricesPrefix = typeof(Patches.MarketPricesPanelPatch).GetMethod("GetMarketPricesPrefix", BindingFlags.Static | BindingFlags.NonPublic);
+            if (updatePrices == null || getMarketPrices == null || updatePricesPrefix == null || getMarketPricesPrefix == null)
+            {
+                Logger.LogError("[RMC] price template guard targets not found. Stale price guard disabled.");
+            }
+            else
+            {
+                _harmony.Patch(updatePrices, new HarmonyMethod(updatePricesPrefix));
+                _harmony.Patch(getMarketPrices, new HarmonyMethod(getMarketPricesPrefix));
+                Logger.LogInfo("[RMC] Patched price template guard (UpdatePrices prefix + GetMarketPrices wrapper)");
+            }
+
             PatchAutoSelectSimilar();
             PatchGroupedQuotes();
         }
