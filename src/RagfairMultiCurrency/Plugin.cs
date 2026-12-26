@@ -13,7 +13,7 @@ namespace RagfairMultiCurrency
     {
         public const string PluginGuid = "com.dawncloud.ragfairmulticurrency";
         public const string PluginName = "Ragfair Multi Currency Prices";
-        public const string PluginVersion = "0.8.3";
+        public const string PluginVersion = "0.8.4";
 
         internal static MultiCurrencyPlugin Instance;
         internal static ManualLogSource Log;
@@ -168,6 +168,7 @@ namespace RagfairMultiCurrency
                 Logger.LogInfo("[RMC] Patched price template guard (UpdatePrices prefix + GetMarketPrices wrapper)");
             }
 
+            PatchAddOfferResultLog();
             PatchAutoSelectSimilar();
             PatchGroupedQuotes();
         }
@@ -215,6 +216,46 @@ namespace RagfairMultiCurrency
         /// General.MultiKindAutoSelect off the prefix falls through to vanilla and the postfix
         /// keeps the v0.5.0 single-anchor behaviour.
         /// </summary>
+        private static void AddOfferResultPrefix(object __0)
+        {
+            try
+            {
+                if (__0 == null) { MultiCurrencyPlugin.Log.LogInfo("[RMC] ragfair addOffer result: <null>"); return; }
+                Type t = __0.GetType();
+                PropertyInfo succeedProp = t.GetProperty("Succeed");
+                PropertyInfo errorProp = t.GetProperty("Error");
+                object success = succeedProp != null ? succeedProp.GetValue(__0, null) : null;
+                object err = errorProp != null ? errorProp.GetValue(__0, null) : null;
+                MultiCurrencyPlugin.Log.LogInfo("[RMC] ragfair addOffer result: succeed=" + success + " error=" + (err ?? "<null>"));
+            }
+            catch (Exception ex) { MultiCurrencyPlugin.Log.LogError("[RMC] addOffer result log failed: " + ex); }
+        }
+
+        private void PatchAddOfferResultLog()
+        {
+            try
+            {
+                Type cg = typeof(RagFair).GetNestedType("CG_AddOffer", BindingFlags.NonPublic | BindingFlags.Public);
+                MethodInfo target = null;
+                if (cg != null)
+                {
+                    foreach (MethodInfo m in cg.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                    {
+                        if (m.Name == "method_0" && m.GetParameters().Length == 1) { target = m; break; }
+                    }
+                }
+                MethodInfo prefix = typeof(MultiCurrencyPlugin).GetMethod("AddOfferResultPrefix", BindingFlags.Static | BindingFlags.NonPublic);
+                if (target == null || prefix == null)
+                {
+                    Logger.LogError("[RMC] ragfair addOffer result logger target not found. Submit result will be unlogged.");
+                    return;
+                }
+                _harmony.Patch(target, new HarmonyMethod(prefix));
+                Logger.LogInfo("[RMC] Patched RagFair/CG_AddOffer.method_0 result logger");
+            }
+            catch (Exception ex) { Logger.LogError("[RMC] patch addOffer result logger failed: " + ex); }
+        }
+
         private void PatchAutoSelectSimilar()
         {
             MethodInfo toggle = AccessTools.Method(typeof(EFT.UI.Ragfair.AddOfferWindow), "AutoSelectSimilarChanged");

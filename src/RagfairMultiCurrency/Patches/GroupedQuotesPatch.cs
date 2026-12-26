@@ -46,6 +46,7 @@ namespace RagfairMultiCurrency.Patches
             public GameObject Card;
             public Image CardBackground;
             public Outline CardOutline;
+            public TextMeshProUGUI PriceTag;
         }
 
         private sealed class GroupPayload
@@ -107,92 +108,30 @@ namespace RagfairMultiCurrency.Patches
             try
             {
                 bool sameWindow = ReferenceEquals(__instance, _window);
-                bool reentry = sameWindow && itemToSelect != null;
-
-                if (reentry)
-                {
-                    if (_carrySelected == null && _shown)
-                    {
-                        RagfairNewOfferContext context = GetField<RagfairNewOfferContext>(__instance, "_offerContext");
-                        if (context != null)
-                        {
-                            List<Item> items = new List<Item>();
-                            foreach (Item item in context.SelectedItems)
-                            {
-                                if (item != null) items.Add(item);
-                            }
-                            if (items.Count > 0)
-                            {
-                                SyncActiveState(__instance);
-                                _carrySelected = items;
-                                _carryPending = true;
-                            }
-                        }
-                    }
-                    if (_carrySelected != null && _carrySelected.Count > 0)
-                    {
-                        _carryPending = true;
-                        Log("show re-entry: itemToSelect=" + (itemToSelect == null ? "<null>" : itemToSelect.TemplateId.ToString())
-                            + " carrying selected=" + _carrySelected.Count + " groups=" + _groups.Count);
-                        return;
-                    }
-                }
-
-                // A fresh offer session: forget anything that belonged to the closed one.
+                // ANY Show(...) call starts a brand-new offer session with a new offer context.
+                // Do NOT carry the previous session's SelectedItems: a right-click "add offer" from
+                // the stash also passes itemToSelect != null (just like the old container path), and
+                // items sold in the previous session have no Parent (crashes SubmitGrouped).
                 _carryPending = false;
                 _carrySelected = null;
                 _skipNextSync = false;
                 Log("show fresh: itemToSelect=" + (itemToSelect == null ? "<null>" : itemToSelect.TemplateId.ToString())
-                    + " sameWindow=" + sameWindow + " shown=" + _shown);
+                    + " sameWindow=" + sameWindow + " shown=" + _shown + " (previous pending groups discarded)");
             }
-            catch (Exception ex) { LogError("show carry snapshot failed: " + ex); }
+            catch (Exception ex) { LogError("show fresh reset failed: " + ex); }
         }
 
         private static void ShowPostfix(AddOfferWindow __instance)
         {
             try
             {
-                bool carry = _carryPending && ReferenceEquals(__instance, _window);
-                List<Item> carried = _carrySelected;
-                _carryPending = false;
-                _carrySelected = null;
-
                 _window = __instance;
                 _shown = true;
                 _notice = string.Empty;
+                _carryPending = false;
+                _carrySelected = null;
 
-                if (carry && carried != null && carried.Count > 0)
-                {
-                    // Keep the old GroupEntry objects: BuildGroups() reuses them by SameKind()
-                    // and their Currency / Price survive the re-show.
-                    _lastSignature = string.Empty;
-                    _skipNextSync = true;
-
-                    RagfairNewOfferContext context = GetField<RagfairNewOfferContext>(__instance, "_offerContext");
-                    if (context != null)
-                    {
-                        try { context.ClearSelectedList(); }
-                        catch (Exception ex) { LogError("carry clear new selection failed: " + ex); }
-
-                        int restored = 0;
-                        for (int i = 0; i < carried.Count; i++)
-                        {
-                            try
-                            {
-                                context.AddToSelection(carried[i]);
-                                restored++;
-                            }
-                            catch (Exception ex) { LogError("carry add failed: " + ex); }
-                        }
-                        try { context.UpdateTakenSpace(); }
-                        catch (Exception ex) { LogError("carry update taken space failed: " + ex); }
-                        Log("grouped re-show restored selection=" + restored + "/" + carried.Count + " groups=" + _groups.Count);
-                    }
-
-                    if (_panelRoot != null) DestroyPanel();
-                    return;
-                }
-
+                // A fresh session: never inherit the old pending groups/cards.
                 _lastSignature = string.Empty;
                 _active = null;
                 _groups.Clear();
@@ -208,25 +147,14 @@ namespace RagfairMultiCurrency.Patches
             {
                 if (!ReferenceEquals(__instance, _window)) return;
                 _shown = false;
-                if (_groups.Count == 0) return;
-
-                // Opening a container from the item context menu calls Close() then Show(...) on
-                // this same window. Do NOT wipe the pending groups here: snapshot the selection
-                // and let the following Show decide. A fresh Show (itemToSelect == null) clears.
-                RagfairNewOfferContext context = GetField<RagfairNewOfferContext>(__instance, "_offerContext");
-                if (context == null) return;
-                List<Item> items = new List<Item>();
-                foreach (Item item in context.SelectedItems)
-                {
-                    if (item != null) items.Add(item);
-                }
-                if (items.Count == 0) return;
-
-                SyncActiveState(__instance);
-                _carrySelected = items;
-                _carryPending = true;
+                _lastSignature = string.Empty;
+                _active = null;
+                _groups.Clear();
+                _carryPending = false;
+                _carrySelected = null;
+                _skipNextSync = false;
                 DestroyPanel();
-                Log("close: deferred groups=" + _groups.Count + " selected=" + items.Count);
+                Log("grouped close: cleared pending state");
             }
             catch (Exception ex) { LogError("grouped close failed: " + ex); }
         }
@@ -381,6 +309,7 @@ namespace RagfairMultiCurrency.Patches
                 g.Card = null;
                 g.CardBackground = null;
                 g.CardOutline = null;
+                g.PriceTag = null;
             }
             for (int i = 0; i < items.Count; i++)
             {
@@ -849,6 +778,18 @@ namespace RagfairMultiCurrency.Patches
                 qty.rectTransform.anchoredPosition = new Vector2(50f, -27f);
                 qty.rectTransform.sizeDelta = new Vector2(cardWidth - 54f, 20f);
 
+                // Read-only price state tag, right aligned on the qty row. Not a Button:
+                // CloneText sets raycastTarget=false, the card Button behind it still works.
+                TextMeshProUGUI priceTag = CloneText(titleTemplate, card, "RMC_PendingPriceTag_" + i);
+                priceTag.fontSize = 11f;
+                priceTag.enableWordWrapping = false;
+                priceTag.alignment = TextAlignmentOptions.MidlineRight;
+                priceTag.rectTransform.anchorMin = priceTag.rectTransform.anchorMax = new Vector2(1f, 1f);
+                priceTag.rectTransform.pivot = new Vector2(1f, 1f);
+                priceTag.rectTransform.anchoredPosition = new Vector2(-4f, -27f);
+                priceTag.rectTransform.sizeDelta = new Vector2(96f, 20f);
+                entry.PriceTag = priceTag;
+
                 entry.Card = cardGo;
                 entry.CardBackground = cardBg;
                 entry.CardOutline = outline;
@@ -856,6 +797,7 @@ namespace RagfairMultiCurrency.Patches
 
             _scroll.verticalNormalizedPosition = 1f;
             RefreshCardStyles();
+            RefreshPriceTags();
             RectTransform placeRect = placePanel as RectTransform;
             if (placeRect != null) FitPanelToButton(reqPart as RectTransform, root, placeRect);
             Log("pending panel rebuilt: groups=" + _groups.Count + " width=" + width.ToString("0.#") + " panelH=" + root.rect.height.ToString("0.##"));
@@ -985,6 +927,31 @@ namespace RagfairMultiCurrency.Patches
             return null;
         }
 
+        private static string PriceTagText(GroupEntry g)
+        {
+            if (g == null) return string.Empty;
+            if (g.Price <= 0) return "\u672A\u6807\u4EF7";
+            string number = g.Price.ToString("N0", CultureInfo.InvariantCulture);
+            if (g.Currency == ECurrencyType.USD) return "\u5DF2\u6807\u4EF7 $" + number;
+            if (g.Currency == ECurrencyType.EUR) return "\u5DF2\u6807\u4EF7 \u20AC" + number;
+            return "\u5DF2\u6807\u4EF7 " + number + " \u20BD";
+        }
+
+        private static void RefreshPriceTags()
+        {
+            for (int i = 0; i < _groups.Count; i++)
+            {
+                GroupEntry g = _groups[i];
+                if (g.PriceTag == null) continue;
+                string text = PriceTagText(g);
+                if (g.PriceTag.text != text) g.PriceTag.text = text;
+                Color color = g.Price <= 0
+                    ? new Color(1f, 0.68f, 0.33f, 1f)
+                    : new Color(0.60f, 0.89f, 0.65f, 1f);
+                if (g.PriceTag.color != color) g.PriceTag.color = color;
+            }
+        }
+
         private static void RefreshCardStyles()
         {
             for (int i = 0; i < _groups.Count; i++)
@@ -1016,6 +983,7 @@ namespace RagfairMultiCurrency.Patches
                 _groups[i].Card = null;
                 _groups[i].CardBackground = null;
                 _groups[i].CardOutline = null;
+                _groups[i].PriceTag = null;
             }
         }
 
@@ -1040,6 +1008,7 @@ namespace RagfairMultiCurrency.Patches
         {
             if (window == null || _groups.Count < 2) return;
             SyncActiveState(window);
+            RefreshPriceTags();
             UpdateSelectedCountLabel(window);
             RefreshPanelHeight();
 
@@ -1099,6 +1068,43 @@ namespace RagfairMultiCurrency.Patches
             if (_groups.Count < 2) return;
             SyncActiveState(window);
             _notice = string.Empty;
+
+            // Safety net: a selected item that was sold/moved has no parent. Never let
+            // item.Parent explode inside SubmitGrouped: drop it from the selection and ask
+            // the player to review the (rebuilding) pending list instead.
+            RagfairNewOfferContext selectedContext = GetField<RagfairNewOfferContext>(window, "_offerContext");
+            if (selectedContext != null)
+            {
+                List<Item> currentSelection = new List<Item>();
+                foreach (Item item in selectedContext.SelectedItems)
+                {
+                    if (item != null) currentSelection.Add(item);
+                }
+                int staleCount = 0;
+                for (int i = 0; i < currentSelection.Count; i++)
+                {
+                    bool attached;
+                    try { attached = currentSelection[i].CurrentAddress != null; }
+                    catch (Exception) { attached = false; }
+                    if (attached) continue;
+                    try
+                    {
+                        selectedContext.DeselectItem(currentSelection[i]);
+                        staleCount++;
+                        Log("stale selected item dropped before submit: " + currentSelection[i].Id + " (" + currentSelection[i].ShortName + ")");
+                    }
+                    catch (Exception ex) { LogError("drop stale selection failed: " + ex); }
+                }
+                if (staleCount > 0)
+                {
+                    _lastSignature = string.Empty;
+                    _notice = "\u6709 " + staleCount + " \u4EF6\u5DF2\u5356\u51FA/\u79FB\u52A8\u7684\u7269\u54C1\uFF0C\u5DF2\u4ECE\u9009\u62E9\u4E2D\u79FB\u9664\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4\u540E\u518D\u63D0\u4EA4";
+                    _noticeUntil = Time.unscaledTime + 6f;
+                    UpdateStatus(window);
+                    Log("submit aborted: dropped " + staleCount + " detached item(s)");
+                    return;
+                }
+            }
 
             RagFair ragfair = GetField<RagFair>(window, "_ragfair");
             int myCount = ragfair != null ? ragfair.MyOffersCount : 0;
@@ -1196,7 +1202,14 @@ namespace RagfairMultiCurrency.Patches
                 for (int j = 0; j < payload.Entry.Items.Count; j++)
                 {
                     Item item = payload.Entry.Items[j];
-                    ItemAddress address = item.Parent;
+                    ItemAddress address;
+                    try { address = item.Parent; }
+                    catch (Exception ex)
+                    {
+                        LogError("grouped submit: item lost its parent: " + item.ShortName + " " + ex.Message);
+                        Notice("\u7B2C " + (i + 1) + " \u7C7B\u7269\u54C1\u5DF2\u4E0D\u5728\u5E93\u5B58\u4E2D\uFF0C\u672C\u6B21\u672A\u63D0\u4EA4\uFF1B\u8BF7\u5173\u95ED\u91CD\u5F00\u540E\u91CD\u8BD5");
+                        return;
+                    }
                     if (address == null) continue;
                     state.AddressByItem[item] = address;
                     address.RaiseRemoveEvent(item, (CommandStatus)0, controller);
