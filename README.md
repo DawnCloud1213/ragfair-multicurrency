@@ -5,7 +5,7 @@
 - 游戏：SPT 4.1.7（Fika 2.4.7 本机验收；兼容 4.1.6）
 - 环境：BepInEx 5.4.23.5 + Harmony 2.9.0，net472
 - 类型：**纯客户端 UI 模组**，不碰交易事务，Fika 联机无同步影响
-- 状态：v0.8.1（v0.8.0 的悬停高亮、主从待上架卡、在售额度硬闸均已实机验证；v0.8.1 只收紧报价区的垂直空隙，不改控件尺寸和字号，已实机验证；拆单提交仍为干跑验证，首次真实提交由主人自己确认）
+- 状态：v0.8.2（v0.8.0 的悬停高亮、主从待上架卡、在售额度硬闸与 v0.8.1 的报价区垂直空隙收紧已实机验证；v0.8.2 修复同类多件重复卡、让待上架区自动撑到「提交报价单」上方并护住成功回调的 null 地址——待主人实机复验；拆单提交首次真实提交由主人自己确认）
 
 ## 效果
 
@@ -134,7 +134,7 @@ RequirementView.SetValue(string s)
 └ [图] …（第 4 类在块内滚动） …
 ```
 
-- **红框 = 待上架清单**：每类按 `Item.Compare` 合并一格（同型号同组装才算同类），数量 = 该组 `StackObjectsCount` 之和 `×N`；格上只有缩略图（复用原版 ItemView 的 sprite）、名称、数量。3 列排，一屏只显一行 58 高卡片，更多类在块内用滚轮滚，不顶走提交按钮。
+- **红框 = 待上架清单**：每类按 `Item.Compare` 合并一格（同型号同组装才算同类），数量 = 该组 `StackObjectsCount` 之和 `×N`；格上只有缩略图（复用原版 ItemView 的 sprite）、名称、数量。3 列排，58 高卡片；v0.8.2 起面板高度实时量到「提交报价单」上方（留一个父级 VLG spacing），能显几行就显几行，更多类在块内用滚轮滚，不顶走提交按钮。
 - **绿框 = 当前选中类别的原版报价区**：点任意一格 → `_active` 切到该类，原版「报价」整块（物品预览/名称、最低/平均/最高参考价、三行 `₽/$/€` RequirementView）跟着换成该类的信息。当前格金边/金色底高亮；每类的 `Currency`、`Price` 独立保存，切走再切回不丢；同一时刻只编辑一格。
 - **实现要点（踩过的坑）**：原版 `ItemSelectionChanged(item,true)` 的前半段拿参数 `item` 比较刷新预览，但结尾把 `_selectedItem` 赋成 `_offerContext.SelectedItem`（不是参数）。切类时必须先 `context.SelectedItem = 该类代表物品` 并把 `_selectedItem` 置空强制它走刷新分支，再 `SetPrices()`；否则同模板时原版会跳过标签刷新，出现「金卡 KAC RIS、绿框还是 AXMC」的错配。另 `_selectedCountLabel` 会被原版按全选件数更新，本模组每帧把它改回当前类 ×数量。
 - **在售额度（v0.8.0 新查清）**：`MaxOffersCount = GetMaxOffersCount(MyRating)`，按 rating 区间 + 特殊版 `countForSpecialEditions` 选；本机当前 `rating=55.32`（Unheard，30~60 档）是 **7**（普通版同档 6；评级变档会变 8、9…，**不能写死 7**）。`MyOffersCount = _myOffers.Count` 数的是**报价单张数**，不是件数；一类一单 = 占 1 个额度。
@@ -162,6 +162,14 @@ v0.8.0 的待上架卡把「费用」下方塞满了，红框里的报价区仍�
 - 注入点是 `GroupedQuotesPatch.UpdatePostfix` 里每帧调用 `TryCompactQuoteArea`（每个窗口实例只做一次）；`CompactQuoteArea=false` 或 `General.Enabled=false` 时 `TryRestoreQuoteArea` 把原值还回去并立刻 `ForceRebuildLayoutImmediate`。
 - **v0.8.1 实机验证（2026-12-25，SPT 4.1.7）**：开窗时日志 `compact root: spacing 20 -> 8; padding top/bottom 0/23 -> 0/2`，随后 `ItemSelectionChanged` 依次到 `pending panel rebuilt: groups=2/3/4`；4 组时（KAC RIS、SIG可折叠准星、M10 .338LM、AXMC短）第一行 3 张卡 + 第 4 张在第二行露头，状态行/提交按钮/价格表都在，字号和文字没被裁、没有重叠。全程只选物和填价验证布局，**没有提交任何报价单**。
 - `CompactQuoteGap` 可在 F12 改（0~20，原版 20）；改后重开报价窗口生效。关掉 `CompactQuoteArea` 会还原原间距（F12 立即生效、无需重启）。
+
+### 待上架区撑满空档 + 同类多件去重（v0.8.2）
+
+- **重复卡根因**：`BuildGroups` 里 `next.Add(found)` 无条件执行——3 个同类弹夹时，第 2、3 件都在 `next` 里找到同一个 `GroupEntry` 又 `Add` 了一次，`_groups` 便成了 `[同一个, 同一个, 同一个]`。于是 3 张卡各 `×3`，提交时同一组 3 件物品还会被发 3 次 `RagFair.AddOffer`（真实提交日志 4 条 sending 里后 3 条 kind 相同）。改为 `if (!next.Contains(found)) next.Add(found);`：每类只留一个引用，`Quantity` 仍 = 该类所有 stack 之和。
+- **高度自适应**：`RebuildPanel` 做完后调 `FitPanelToButton`：先 `ForceRebuildLayoutImmediate(RequirementPart)`，只取 `RMC_PendingGroupsPanel` 和 `PlaceOfferPanel` 自己的四角（`GetWorldCorners` → `reqRect.InverseTransformPoint`，**不要用会合并滚动内容的 bounds 包围盒**），算 `高度 = 现高 + (按钮顶 − 面板底) − 父 VLG.spacing`，写回 `LayoutElement.preferredHeight/minHeight` 并把 viewport 的 height 一并调好。上限是 `PlaceOfferPanel` 的顶（它 `ignoreLayout=true`，VLG 不会替它留位）；不碰 scale、字号、卡片高。
+- `UpdateStatus` 每帧走 `RefreshPanelHeight`，只在测得高度和现高相差 ≥0.75 时重排一次；F12 开关 `CompactQuoteArea` 改变 spacing 后会自动缩回不重叠。日志：`pending panel fitted: height 104 -> …; buttonTop-rootBottom=… gap=… rows=…` 与 `pending panel refitted: …`。
+- **成功回调的 null 防护**：`CompleteGroupedOffer` 原本沿用原版 `item.CurrentAddress.Equals(address)`，成功移除后 `CurrentAddress` 可能是 null → `NullReferenceException`（2026-12-26 真实提交日志里四次）。改为 `now != null && now.Equals(address) ? CommandStatus.Failed : CommandStatus.Succeed`（`CommandStatus.Succeed=1 / Failed=2`），并写一条 `grouped offer callback: item=… status=… currentAddress=…` 日志。
+- **v0.8.2 验收（待主人实机复验）**：部署并重启后，选 3 个同类弹夹 + 另一种类应只出现一张该弹夹 `×3` 卡；待上架面板应撑到「提交报价单」高亮按钮上方、保留下方间隙、不覆盖按钮。
 
 ### ### 「自动选择同类物品」为什么勾了不生效（v0.5.0 修）
 
@@ -301,6 +309,7 @@ AddOfferWindow        rect=1920x1080  全屏拉伸容器（不能用来定位）
 | v0.7.0 | 价格数字套用原版按钮悬停高亮；多类选中显示「待上架」分组侧栏，逐类选货币/单价，一次点击按类拆成独立报价单（干跑验证） |
 | v0.8.0 | 待上架改为「费用」下方红框小卡（同类型一格）+ 点卡切换上方绿框报价区；加整批在售额度硬闸（数报价单，不写死 7；超额一张不发）；只读卡每类一段独立币种/单价记忆（干跑与额度验证） |
 | v0.8.1 | 报价区垂直空隙收紧：根 spacing 20→8、下 padding 23→2，嵌套 VLG spacing/padding 同步收紧（只改间距，不缩放控件）；新增 `Layout.CompactQuoteArea` / `CompactQuoteGap`，关掉还原原值；4 组待上架实机验证 |
+| v0.8.2 | 同类多件重复卡修复（`_groups` 每类只留一个引用，数量仍为全部 stack 之和）；待上架面板按实测几何自动撑到「提交报价单」上方（不碰 scale/字号/卡片高）；提交成功回调 CurrentAddress 为 null 时的空引用防护 |
 
 ## 已知限制
 

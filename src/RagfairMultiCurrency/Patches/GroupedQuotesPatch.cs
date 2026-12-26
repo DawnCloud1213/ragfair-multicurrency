@@ -29,7 +29,7 @@ namespace RagfairMultiCurrency.Patches
         private const int MaxPrice = 100000000;
         private const string Prefix = "[RMC] ";
         private const int Columns = 3;
-        private const float PanelHeight = 104f;
+        private const float PanelHeight = 104f; // initial height; then fitted up to the submit button (v0.8.2)
         private const float HeaderHeight = 19f;
         private const float ViewportPadding = 3f;
         private const float CardGap = 6f;
@@ -67,6 +67,7 @@ namespace RagfairMultiCurrency.Patches
         private static readonly List<GroupEntry> _groups = new List<GroupEntry>();
         private static GroupEntry _active;
         private static RectTransform _panelRoot;
+        private static RectTransform _panelViewport;
         private static ScrollRect _scroll;
         private static TextMeshProUGUI _quotaLabel;
         private static bool _loadingGroup;
@@ -257,7 +258,10 @@ namespace RagfairMultiCurrency.Patches
                 if (found == null) found = new GroupEntry { Representative = item };
                 if (found.Representative == null) found.Representative = item;
                 assignment[i] = found;
-                next.Add(found);
+                // next[] is the group list. A matching item used to re-add the SAME GroupEntry
+                // for every item in the kind, producing N duplicate cards (each counting all N
+                // items and the same N-item payload). Only the first reference belongs here.
+                if (!next.Contains(found)) next.Add(found);
             }
 
             for (int i = 0; i < next.Count; i++)
@@ -627,6 +631,7 @@ namespace RagfairMultiCurrency.Patches
             viewportHit.color = new Color(0f, 0f, 0f, 0f);
             viewportHit.raycastTarget = true;
             viewportGo.AddComponent<RectMask2D>();
+            _panelViewport = viewport;
 
             GameObject contentGo = new GameObject("RMC_PendingCards", typeof(RectTransform));
             RectTransform content = contentGo.GetComponent<RectTransform>();
@@ -742,7 +747,101 @@ namespace RagfairMultiCurrency.Patches
 
             _scroll.verticalNormalizedPosition = 1f;
             RefreshCardStyles();
-            Log("pending panel rebuilt: groups=" + _groups.Count + " width=" + width.ToString("0.#") + " panelH=" + PanelHeight);
+            RectTransform placeRect = placePanel as RectTransform;
+            if (placeRect != null) FitPanelToButton(reqPart as RectTransform, root, placeRect);
+            Log("pending panel rebuilt: groups=" + _groups.Count + " width=" + width.ToString("0.#") + " panelH=" + root.rect.height.ToString("0.##"));
+        }
+
+        // ---------------------------------------------------------------- panel grows to the submit button (v0.8.2)
+
+        /// <summary>
+        /// The pending panel used to be a fixed 104 units tall and left a big dead gap above
+        /// the submit button. Measure the real layout instead of hard-coding a resolution:
+        /// current top stays put, the bottom grows down to the top of PlaceOfferPanel minus the
+        /// parent's own spacing (the same gap the VLG puts between every other block).
+        /// PlaceOfferPanel has ignoreLayout=true, so the VLG never reserves its space for us.
+        /// </summary>
+        private static void MeasureLocalY(RectTransform reference, RectTransform target, out float minY, out float maxY)
+        {
+            Vector3[] corners = new Vector3[4];
+            target.GetWorldCorners(corners);
+            minY = float.MaxValue;
+            maxY = float.MinValue;
+            for (int i = 0; i < 4; i++)
+            {
+                float y = reference.InverseTransformPoint(corners[i]).y;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+
+        private static float ComputeWantedPanelHeight(RectTransform reqRect, RectTransform root, RectTransform placeRect, out float gap, out float rootBottom, out float buttonTop)
+        {
+            VerticalLayoutGroup parent = reqRect.GetComponent<VerticalLayoutGroup>();
+            gap = parent != null ? parent.spacing : 8f;
+            // GetWorldCorners on the panel root only: RectTransformUtility's bounds helper would
+            // union all scroll-content children and report a bogus bottom for long lists.
+            float rootTop, placeBottom;
+            MeasureLocalY(reqRect, root, out rootBottom, out rootTop);
+            MeasureLocalY(reqRect, placeRect, out placeBottom, out buttonTop);
+            float wanted = (rootTop - rootBottom) + (buttonTop - rootBottom) - gap;
+            float minimum = HeaderHeight + RowHeight + ViewportPadding;
+            return wanted < minimum ? minimum : wanted;
+        }
+
+        private static void ApplyPanelHeight(float height)
+        {
+            if (_panelRoot == null) return;
+            LayoutElement layout = _panelRoot.GetComponent<LayoutElement>();
+            if (layout != null)
+            {
+                layout.preferredHeight = height;
+                layout.minHeight = height;
+                layout.flexibleHeight = 0f;
+            }
+            if (_panelViewport != null)
+            {
+                SetTopStretch(_panelViewport, HeaderHeight, Mathf.Max(1f, height - HeaderHeight - ViewportPadding), 4f, 4f);
+            }
+        }
+
+        private static void FitPanelToButton(RectTransform reqRect, RectTransform root, RectTransform placeRect)
+        {
+            if (reqRect == null || root == null || placeRect == null) return;
+            try
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(reqRect);
+                float gap, rootBottom, buttonTop;
+                float current = root.rect.height;
+                float wanted = ComputeWantedPanelHeight(reqRect, root, placeRect, out gap, out rootBottom, out buttonTop);
+                ApplyPanelHeight(wanted);
+                LayoutRebuilder.ForceRebuildLayoutImmediate(reqRect);
+                Log("pending panel fitted: height " + current.ToString("0.##") + " -> " + wanted.ToString("0.##")
+                    + "; buttonTop-rootBottom=" + (buttonTop - rootBottom).ToString("0.##")
+                    + " gap=" + gap.ToString("0.##") + "; rows=" + Mathf.Max(1, (int)((wanted - HeaderHeight - ViewportPadding) / RowHeight)).ToString());
+            }
+            catch (Exception ex) { LogError("fit pending panel failed: " + ex); }
+        }
+
+        /// <summary>Cheap per-frame check; only re-layout when the fitting changed (e.g. F12 toggled CompactQuoteArea).</summary>
+        private static void RefreshPanelHeight()
+        {
+            if (_panelRoot == null) return;
+            try
+            {
+                RectTransform reqRect = _panelRoot.parent as RectTransform;
+                Transform place = reqRect != null ? reqRect.Find("PlaceOfferPanel") : null;
+                RectTransform placeRect = place as RectTransform;
+                if (reqRect == null || placeRect == null) return;
+                float gap, rootBottom, buttonTop;
+                float current = _panelRoot.rect.height;
+                float wanted = ComputeWantedPanelHeight(reqRect, _panelRoot, placeRect, out gap, out rootBottom, out buttonTop);
+                if (Mathf.Abs(wanted - current) < 0.75f) return;
+                ApplyPanelHeight(wanted);
+                LayoutRebuilder.ForceRebuildLayoutImmediate(reqRect);
+                Log("pending panel refitted: height " + current.ToString("0.##") + " -> " + wanted.ToString("0.##") + " (spacing " + gap.ToString("0.##") + ")");
+            }
+            catch (Exception ex) { LogError("refresh pending panel fit failed: " + ex); }
         }
 
         private static string ShortenName(string text)
@@ -800,6 +899,7 @@ namespace RagfairMultiCurrency.Patches
             }
             _scroll = null;
             _quotaLabel = null;
+            _panelViewport = null;
             for (int i = 0; i < _groups.Count; i++)
             {
                 _groups[i].Card = null;
@@ -830,6 +930,7 @@ namespace RagfairMultiCurrency.Patches
             if (window == null || _groups.Count < 2) return;
             SyncActiveState(window);
             UpdateSelectedCountLabel(window);
+            RefreshPanelHeight();
 
             int myCount, maxCount;
             int remaining = GetRemaining(window, out myCount, out maxCount);
@@ -1006,8 +1107,13 @@ namespace RagfairMultiCurrency.Patches
                 {
                     Item item = pair.Key;
                     ItemAddress address = pair.Value;
-                    int status = item.CurrentAddress.Equals(address) ? 2 : 1;
-                    address.RaiseRemoveEvent(item, (CommandStatus)status, state.Controller);
+                    // The vanilla callback compares CurrentAddress.Equals(address) without a null check.
+                    // After a successful removal CurrentAddress can be null -> NullReferenceException,
+                    // leaving the UI without its final remove event. Null/not-at-old-address = success.
+                    ItemAddress now = item.CurrentAddress;
+                    CommandStatus status = now != null && now.Equals(address) ? CommandStatus.Failed : CommandStatus.Succeed;
+                    Log("grouped offer callback: item=" + item.Id + " status=" + status + " currentAddress=" + (now == null ? "null" : now.GetType().Name));
+                    address.RaiseRemoveEvent(item, status, state.Controller);
                 }
             }
             catch (Exception ex) { LogError("grouped offer callback failed: " + ex); }
