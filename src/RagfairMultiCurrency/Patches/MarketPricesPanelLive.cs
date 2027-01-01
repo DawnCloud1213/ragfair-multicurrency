@@ -648,12 +648,13 @@ namespace RagfairMultiCurrency.Patches
                     money = "\u20AC" + FormatMoney(amounts[metric], MultiCurrencyPlugin.Decimals.Value);
                 }
 
-                // Fallback rows carry ONE small prefix, before the first currency sign.
-                // The other two numbers (and every live row) stay plain.
+                // USD/EUR fallback rows carry ONE small prefix, before the first currency sign.
+                // The other two numbers (and every live row) stay plain. The RUB line gets NO
+                // text at all: long rouble numbers plus a prefix would overflow the cell.
                 string text = money;
-                if (fallback && metric == 0)
+                if (fallback && metric == 0 && row != 0)
                 {
-                    text = (row == 0 ? "\u539F\u7248 " : "\u6C47\u7387 ") + money;
+                    text = "\u6C47\u7387 " + money;
                 }
 
                 ApplyCell(cells[metric], text, color, dataIndex);
