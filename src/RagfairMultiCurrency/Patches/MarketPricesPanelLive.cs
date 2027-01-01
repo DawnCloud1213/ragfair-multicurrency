@@ -634,21 +634,26 @@ namespace RagfairMultiCurrency.Patches
                 CellAmounts[dataIndex] = amounts[metric];
                 CellCurrencies[dataIndex] = currency;
 
-                string text;
+                string money;
                 if (row == 0)
                 {
-                    text = FormatMoney(amounts[metric], MultiCurrencyPlugin.Decimals.Value) + " \u20BD";
-                    if (fallback) text += " \u539F\u7248";
+                    money = FormatMoney(amounts[metric], MultiCurrencyPlugin.Decimals.Value) + " \u20BD";
                 }
                 else if (row == 1)
                 {
-                    text = "$" + FormatMoney(amounts[metric], MultiCurrencyPlugin.Decimals.Value);
-                    if (fallback) text += " \u6C47\u7387";
+                    money = "$" + FormatMoney(amounts[metric], MultiCurrencyPlugin.Decimals.Value);
                 }
                 else
                 {
-                    text = "\u20AC" + FormatMoney(amounts[metric], MultiCurrencyPlugin.Decimals.Value);
-                    if (fallback) text += " \u6C47\u7387";
+                    money = "\u20AC" + FormatMoney(amounts[metric], MultiCurrencyPlugin.Decimals.Value);
+                }
+
+                // Fallback rows carry ONE small prefix, before the first currency sign.
+                // The other two numbers (and every live row) stay plain.
+                string text = money;
+                if (fallback && metric == 0)
+                {
+                    text = (row == 0 ? "\u539F\u7248 " : "\u6C47\u7387 ") + money;
                 }
 
                 ApplyCell(cells[metric], text, color, dataIndex);
