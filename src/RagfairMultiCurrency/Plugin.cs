@@ -13,13 +13,14 @@ namespace RagfairMultiCurrency
     {
         public const string PluginGuid = "com.dawncloud.ragfairmulticurrency";
         public const string PluginName = "Ragfair Multi Currency Prices";
-        public const string PluginVersion = "0.8.4";
+        public const string PluginVersion = "0.9.0";
 
         internal static MultiCurrencyPlugin Instance;
         internal static ManualLogSource Log;
 
         internal static ConfigEntry<bool> Enabled;
         internal static ConfigEntry<string> Scope;
+        internal static ConfigEntry<string> PricingMode;
         internal static ConfigEntry<float> UsdRate;
         internal static ConfigEntry<float> EurRate;
         internal static ConfigEntry<bool> ShowUsd;
@@ -56,14 +57,19 @@ namespace RagfairMultiCurrency
                     "AddOfferWindowOnly = only the 'add offer' window. All = every market price panel in the game.",
                     new AcceptableValueList<string>(new string[] { "AddOfferWindowOnly", "All" })));
 
+            PricingMode = Config.Bind("Pricing", "Mode", "Live",
+                new ConfigDescription(
+                    "Live = each currency row shows min/avg/max from current same-currency player offers. ConfigOnly = the old fixed-rate conversion of the vanilla mixed-rouble prices only.",
+                    new AcceptableValueList<string>(new string[] { "Live", "ConfigOnly" })));
+
             UsdRate = Config.Bind("Rates", "RoublesPerUsd", 110f,
                 new ConfigDescription(
-                    "How many roubles 1 US dollar is worth. Adjust to match the exchange rate on your profile.",
+                    "Fallback/ConfigOnly only: how many roubles 1 US dollar is worth. Live rows use the dollar offers themselves.",
                     new AcceptableValueRange<float>(1f, 5000f)));
 
             EurRate = Config.Bind("Rates", "RoublesPerEur", 130f,
                 new ConfigDescription(
-                    "How many roubles 1 euro is worth.",
+                    "Fallback/ConfigOnly only: how many roubles 1 euro is worth. Live rows use the euro offers themselves.",
                     new AcceptableValueRange<float>(1f, 5000f)));
 
             ShowUsd = Config.Bind("Display", "ShowUsd", true,
@@ -74,7 +80,7 @@ namespace RagfairMultiCurrency
 
             Decimals = Config.Bind("Display", "Decimals", 0,
                 new ConfigDescription(
-                    "Decimal places for the converted prices.",
+                    "Decimal places for displayed reference prices (all three rows in Live mode; converted USD/EUR in ConfigOnly mode).",
                     new AcceptableValueRange<int>(0, 2)));
 
             Colorize = Config.Bind("Display", "Colorize", true,
@@ -130,6 +136,7 @@ namespace RagfairMultiCurrency
 
 
             _harmony = new Harmony(PluginGuid);
+            Logger.LogInfo("[RMC] Pricing.Mode=" + PricingMode.Value);
 
             MethodInfo target = AccessTools.Method(typeof(ItemMarketPricesPanel), "CG_UpdatePrices");
             if (target == null)

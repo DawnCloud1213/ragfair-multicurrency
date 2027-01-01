@@ -5,9 +5,9 @@
 - 游戏：SPT 4.1.7（Fika 2.4.7 本机验收；兼容 4.1.6）
 - 环境：BepInEx 5.4.23.5 + Harmony 2.9.0，net472
 - 类型：**纯客户端 UI 模组**，不碰交易事务，Fika 联机无同步影响
-- 状态：v0.8.4（v0.8.0–v0.8.3 的悬停高亮、主从待上架卡、在售额度硬闸、报价区收紧、高度自适应、容器选取保持与价格模板守卫已实机验证；v0.8.4 新增待上架卡只读价签、每次 Show 清空旧待上架池、已卖出物品提交防护与 IResult 结果日志——主人 2026-12-26 实机复验无明显问题）
+- 状态：v0.9.0（v0.8.0–v0.8.4 的功能继续保留；v0.9.0 新增实时同币种参考价：三行各自统计同币种玩家在架挂单，缺该币种时回退原版混合卢布/固定汇率，超时或报错显示「取价失败」可点重试——2027-01-01 在本机 SPT 4.1.7 实机验收）
 
-> **下一步计划（尚未实现）**：**实时同币种参考价**（v0.9.0）——报价窗口三行参考价改从同币种在架挂单直接统计。方案与交接见 [docs/实时同币种参考价-方案与交接.md](docs/实时同币种参考价-方案与交接.md)，执行清单见 [docs/实时同币种参考价-待办.md](docs/实时同币种参考价-待办.md)。
+> v0.9.0 **实时同币种参考价**：方案与交接见 [docs/实时同币种参考价-方案与交接.md](docs/实时同币种参考价-方案与交接.md)，执行清单与验收记录见 [docs/实时同币种参考价-待办.md](docs/实时同币种参考价-待办.md)。
 
 ## 效果
 
@@ -69,13 +69,14 @@ powershell -ExecutionPolicy Bypass -File tools\PublishRelease.ps1 -Version 0.4.6
 |---|---|---|
 | `General.Enabled` | true | 总开关 |
 | `General.Scope` | AddOfferWindowOnly | 只在新增报价窗口生效 / All 全部市场价面板 |
+| `Pricing.Mode` | Live | Live = 三行各自从同币种在架挂单统计；ConfigOnly = 旧的固定汇率换算（v0.8.4 行为）。改后下次取价生效 |
 | `General.InstantAutoSelectSimilar` | true | 「自动选择同类物品」勾选后立即生效（原版要重开窗口）；取消勾选时收缩到最后点击的那件 |
 | `General.MultiKindAutoSelect` | true | 可同时勾选多个不同种类；点「自动选择同类物品」后每个已勾种类都各自展开成同类；关掉恢复 v0.5.0 的单锚点行为 |
-| `Rates.RoublesPerUsd` | 110 | 1 美元 = 多少卢布 |
-| `Rates.RoublesPerEur` | 130 | 1 欧元 = 多少卢布 |
+| `Rates.RoublesPerUsd` | 110 | 1 美元 = 多少卢布（仅缺美元挂单的兜底 / ConfigOnly 模式用） |
+| `Rates.RoublesPerEur` | 130 | 1 欧元 = 多少卢布（仅缺欧元挂单的兜底 / ConfigOnly 模式用） |
 | `Display.ShowUsd` | true | 显示美元行 |
 | `Display.ShowEur` | true | 显示欧元行 |
-| `Display.Decimals` | 0 | 换算后保留几位小数 |
+| `Display.Decimals` | 0 | 显示几位小数（Live 三行都生效；ConfigOnly 仍只影响美元/欧元） |
 | `Display.Colorize` | true | 给数值上色 |
 | `Display.UsdColor` | #4CD964 | 美元颜色 |
 | `Display.EurColor` | #5B8DEF | 欧元颜色 |
@@ -102,6 +103,18 @@ AddOfferWindow.SetPrices()
   → 原版把 result.min/avg/max（卢布）写进三个 label
   → 模组按汇率换算，写进自己建的三行价格格
 ```
+
+### 实时同币种参考价（v0.9.0）
+
+`Pricing.Mode=Live`（默认）时，三行不再拿同一份原版混合卢布价换算，而是各自向服务端查「同币种、其他玩家、只收钱、当前在架」的挂单：
+
+- 每次 `UpdatePrices(templateId)`（开窗、切物品、点待上架卡、点「刷新价格」）都 `generation++`，三行先显示「查询中…」不可点；随后 RUB / USD / EUR 各发一组 `IEftSession.GetOffers`：`currency` 用服务端编号 **1/2/3**（不是 `ECurrencyType` 的 0/1/2）、`handbookId=templateId`、`limit=200`、`removeBartering=true`、`updateOfferCount=false`。**`buildItems` 必须传空字典不能传 null**——SPT 4.1.7 的 `IsDisplayableOffer` 会直接 `get_BuildItems().get_Count()`，null 会在服务端抛 NRE（实测踩到）。
+- 用 `offersCount` 收全量：累计 `< offersCount` 且本页非空就继续翻页，不截断。每张单取 `Requirements[0].PreciseCount`，`SellInOnePiece` 时再 ÷ `Quantity` 得每件单价。只保留非商人（`(MemberType & EMemberCategory.Trader) == 0`，该枚举是 `[Flags]`，Trader=4）、非自己、`OnlyMoney`、`MoneyType` 对应币种的挂单；不分成色、不按件数加权、不去极值。输出最低 / 每张挂单一票的简单平均 / 最高，不显示样本数。
+- 某币种 0 单 → 回退「原版混合卢布三指标 ÷ Rates 配置汇率」：USD/EUR 三格后缀小字 **「汇率」**，RUB 行后缀 **「原版」**，仍可点击填价。live 0 单且原版也全 0（或 8 秒等不到原版）→ 「暂无在架」不可点。
+- 8 秒超时或服务端报错 → 三格「取价失败」，**不会**借机落到兜底。原版 `CG_GetMarketPrices` 的失败根本不触发回调（实测），所以兜底也带一个 8 秒“等不到原版”的闸门。点「取价失败」只重试该币种；切物品/重开窗口/刷新价格也会重试。
+- 线程：所有 `GetOffers` 都在 Unity 主线程发出；每帧在 `AddOfferWindow.Update` 的 postfix 里检查已完成的任务（不依赖 await 续体线程），结果统一由主线程写 UI。每个结果都带 template + generation，切模板/关窗后迟到的一律丢弃；静置窗口不轮询、不发请求。
+- `Pricing.Mode=ConfigOnly` 走 v0.8.4 的固定汇率原路径；`General.Enabled=false` 会在下次取价时隐藏额外价格格/表头并恢复被隐藏的「要求」等标题，回到纯原版；重新启用后格子会重新显示。
+- 日志（`Debug.LogPrices=true`）：`[RMC][live] request tpl=… cur=… page=… limit=200`、`result … offersCount=… got=… eligible=… min=… avg=… max=…`、`fallback … reason=no-offers vanilla=… rate=…`、`failed … error=…`、`nodata …`、`retry …`。
 
 ### 点击填价（IL 反编译实测）
 
@@ -295,6 +308,7 @@ AddOfferWindow        rect=1920x1080  全屏拉伸容器（不能用来定位）
 - `row cells created for RUB/USD/EUR` — 价格格创建
 - `requirement text: "..."  key="..."  hide=...` — 原版文本的隐藏判定依据
 - `cleared other currencies, filled USD with 342` — 点击填价结果
+- `[RMC][live] request / result / fallback / failed / retry / nodata …` — v0.9.0 同币种取价与兜底（见上节）
 - `auto select applied; item="..." selected=N` — 勾选后立即选中了 N 件
 - `auto select released; kept="..." removed=N` — 取消勾选后保留锚点、移除 N 件
 - `auto select applied (multi-kind); kinds=N seeds=N before=N selected=N` — 多种类展开结果
@@ -321,8 +335,10 @@ AddOfferWindow        rect=1920x1080  全屏拉伸容器（不能用来定位）
 | v0.8.2 | 同类多件重复卡修复（`_groups` 每类只留一个引用，数量仍为全部 stack 之和）；待上架面板按实测几何自动撑到「提交报价单」上方（不碰 scale/字号/卡片高）；提交成功回调 CurrentAddress 为 null 时的空引用防护 |
 | v0.8.3 | 修复容器打开清空待上架区：原先误把 `ShowPostfix` 挂在继承的无参 `Window<TContext>.Show()`，打开容器重入时把状态清掉；改为 patch `AddOfferWindow` 声明的 7 参 Show，并仅在全新报价单时清空。修正待上架面板高度公式方向（4 类时可显 2 行）。另修复容器内物品视图被 Kill（关闭容器）时 DeselectItem 误取消刚选的物品，容器内选取不再丢失。价格模板守卫：UpdatePrices 记每个面板最新 templateId，GetMarketPrices 回调包装后丢弃旧模板晚到响应（修复标题/参考价错配） |
 | v0.8.4 | 待上架卡新增只读价签（橙色「未标价」/绿色「已标价 N ₽、$、€」）；每次 Show 都是全新会话——关窗/重开彻底清掉旧待上架池（修掉 carry 语义与已卖物品仍留在池中）；提交前清除 `CurrentAddress == null` 的失效物品并中止、`item.Parent` 异常兜底；补 `RagFair/CG_AddOffer.method_0(IResult)` 成功/错误日志 |
+| v0.9.0 | 实时同币种参考价：RUB/USD/EUR 三行各自统计同币种玩家在架挂单的最低价/平均价/最高价（全量分页、排除商人/自己/易物、整包按件换算）；缺币种回落原版混合卢布÷固定汇率并带「汇率」/「原版」小字；8 秒超时或缺原版 → 「取价失败」/「暂无在架」，可点重试；新增 `Pricing.Mode`（Live / ConfigOnly）、`Display.Decimals` 在 Live 三行生效；F12 关 `General.Enabled` 时复原纯原版界面；2027-01-01 实机验收（页大小 200、全量返回、兜底点击、超时重试、快切代际守卫、静置无请求） |
 
 ## 已知限制
 
-- 汇率是配置项（默认 110 / 130），不自动读取游戏内交易者换汇报价
+- 汇率只在「该币种 0 单兜底」或 `Pricing.Mode=ConfigOnly` 时使用（默认 110 / 130），不自动读取游戏内交易者换汇报价
+- Live 价是取价那一刻的挂单快照（不轮询）；挂单变化后点「刷新价格」或切物品才会重取
 - 只在客户端显示，队友视角看不到

@@ -107,6 +107,7 @@ namespace RagfairMultiCurrency.Patches
         {
             try
             {
+                MarketPricesPanelPatch.LiveInvalidateWindow(__instance);
                 bool sameWindow = ReferenceEquals(__instance, _window);
                 // ANY Show(...) call starts a brand-new offer session with a new offer context.
                 // Do NOT carry the previous session's SelectedItems: a right-click "add offer" from
@@ -145,6 +146,7 @@ namespace RagfairMultiCurrency.Patches
         {
             try
             {
+                MarketPricesPanelPatch.LiveInvalidateWindow(__instance);
                 if (!ReferenceEquals(__instance, _window)) return;
                 _shown = false;
                 _lastSignature = string.Empty;
@@ -163,6 +165,7 @@ namespace RagfairMultiCurrency.Patches
         {
             try
             {
+                MarketPricesPanelPatch.PumpLivePrices(__instance);
                 if (!_shown || !ReferenceEquals(__instance, _window)) return;
                 if (MultiCurrencyPlugin.Enabled.Value && MultiCurrencyPlugin.CompactQuoteArea.Value) TryCompactQuoteArea(__instance);
                 else TryRestoreQuoteArea(__instance);

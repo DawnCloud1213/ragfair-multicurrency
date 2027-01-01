@@ -31,6 +31,7 @@ $requiredAssemblies = @(
     (Join-Path $managedDir "System.Core.dll"),
     (Join-Path $managedDir "netstandard.dll"),
     (Join-Path $managedDir "Assembly-CSharp.dll"),
+    (Join-Path $managedDir "Comfort.dll"),
     (Join-Path $managedDir "ItemComponent.Types.dll"),
     (Join-Path $managedDir "ItemTemplate.Types.dll"),
     (Join-Path $bepInExCoreDir "BepInEx.dll"),

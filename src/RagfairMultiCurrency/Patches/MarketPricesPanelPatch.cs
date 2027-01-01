@@ -18,7 +18,7 @@ namespace RagfairMultiCurrency.Patches
     /// maximum) take the remaining space of the same row. Clicking a cell clears the other
     /// currency fields and fills the matching one through RequirementView.SetValue.
     /// </summary>
-    internal static class MarketPricesPanelPatch
+    internal static partial class MarketPricesPanelPatch
     {
         private const string CellPrefix = "RMC_Price_";
         private const int ColCount = 3;
@@ -29,7 +29,7 @@ namespace RagfairMultiCurrency.Patches
         private static int _dumpedNodes;
 
         // index = currencyRow * 3 + metric(0=low,1=avg,2=max)
-        private static readonly float[] CellAmounts = new float[9];
+        private static readonly double[] CellAmounts = new double[9];
         private static readonly ECurrencyType[] CellCurrencies = new ECurrencyType[9];
 
         private static readonly Dictionary<ECurrencyType, ClickableUIText[]> CellsByCurrency =
@@ -54,6 +54,7 @@ namespace RagfairMultiCurrency.Patches
             _priceRequestSeq[__instance] = seq;
             if (MultiCurrencyPlugin.LogPrices.Value)
                 MultiCurrencyPlugin.Log.LogInfo("[RMC] price request #" + seq + " template=" + templateId);
+            LivePricesOnRequest(__instance, templateId, seq);
         }
 
         private static void GetMarketPricesPrefix(string __0, ref Action<ItemMarketPrices> __1)
@@ -63,13 +64,19 @@ namespace RagfairMultiCurrency.Patches
             ItemMarketPricesPanel panel = original.Target as ItemMarketPricesPanel;
             if (panel == null) return;
             string requested = __0 ?? string.Empty;
+            int requestedSeq;
+            _priceRequestSeq.TryGetValue(panel, out requestedSeq);
             __1 = delegate(ItemMarketPrices result)
             {
-                string latest;
-                if (_lastRequestTemplate.TryGetValue(panel, out latest) && !string.Equals(latest, requested, StringComparison.Ordinal))
+                string latest = null;
+                bool knownTemplate = _lastRequestTemplate.TryGetValue(panel, out latest);
+                int latestSeq;
+                _priceRequestSeq.TryGetValue(panel, out latestSeq);
+                if (latestSeq != requestedSeq ||
+                    (knownTemplate && !string.Equals(latest, requested, StringComparison.Ordinal)))
                 {
                     if (MultiCurrencyPlugin.LogPrices.Value)
-                        MultiCurrencyPlugin.Log.LogInfo("[RMC] dropped stale price response: requested=" + requested + " latest=" + latest);
+                        MultiCurrencyPlugin.Log.LogInfo("[RMC] dropped stale price response: requested=" + requested + " latest=" + latest + " seq=" + requestedSeq + " latestSeq=" + latestSeq);
                     return;
                 }
                 original(result);
@@ -87,6 +94,7 @@ namespace RagfairMultiCurrency.Patches
 
                 if (!MultiCurrencyPlugin.Enabled.Value)
                 {
+                    RestoreVanillaAfterDisable(__instance);
                     return;
                 }
 
@@ -125,6 +133,11 @@ namespace RagfairMultiCurrency.Patches
                 }
 
                 if (window == null)
+                {
+                    return;
+                }
+
+                if (LiveRecordVanilla(__instance, result))
                 {
                     return;
                 }
@@ -327,10 +340,35 @@ namespace RagfairMultiCurrency.Patches
                     return;
                 }
 
-                float amount = CellAmounts[dataIndex];
+                int liveRow = dataIndex / ColCount;
+                LivePanelState live = null;
+                if (liveRow >= 0 && liveRow < 3)
+                {
+                    _liveByWindow.TryGetValue(_boundWindow, out live);
+                }
+
+                if (live != null && IsLiveCurrent(live))
+                {
+                    LiveCurrencyState lc = live.Currencies[liveRow];
+                    if (lc != null)
+                    {
+                        if (lc.Phase == LivePhase.Loading || lc.Phase == LivePhase.AwaitingVanilla || lc.Phase == LivePhase.NoData)
+                        {
+                            LiveLog("click ignored cur=" + LiveCurrencyName(liveRow) + " phase=" + lc.Phase);
+                            return;
+                        }
+                        if (lc.Phase == LivePhase.Failed)
+                        {
+                            RetryLiveCurrency(live, liveRow);
+                            return;
+                        }
+                    }
+                }
+
+                double amount = CellAmounts[dataIndex];
                 ECurrencyType currency = CellCurrencies[dataIndex];
 
-                if (amount <= 0f)
+                if (amount <= 0d)
                 {
                     return;
                 }
@@ -395,6 +433,7 @@ namespace RagfairMultiCurrency.Patches
             Transform existing = parent.Find(HeaderName);
             if (existing != null && existing.childCount == 4)
             {
+                if (!existing.gameObject.activeSelf) existing.gameObject.SetActive(true);
                 return;
             }
 
@@ -568,6 +607,11 @@ namespace RagfairMultiCurrency.Patches
 
                 if (alive)
                 {
+                    for (int i = 0; i < cached.Length; i++)
+                    {
+                        if (cached[i] != null && !cached[i].gameObject.activeSelf)
+                            cached[i].gameObject.SetActive(true);
+                    }
                     return cached;
                 }
 
@@ -746,9 +790,9 @@ namespace RagfairMultiCurrency.Patches
 
         // ---------------------------------------------------------------- helpers
 
-        private static string FormatMoney(float value, int decimals)
+        private static string FormatMoney(double value, int decimals)
         {
-            double rounded = Math.Round((double)value, decimals, MidpointRounding.AwayFromZero);
+            double rounded = Math.Round(value, decimals, MidpointRounding.AwayFromZero);
             string format = "N" + decimals.ToString(CultureInfo.InvariantCulture);
             return rounded.ToString(format, CultureInfo.InvariantCulture);
         }
